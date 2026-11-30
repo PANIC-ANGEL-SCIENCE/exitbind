@@ -31,6 +31,8 @@ For background removal or transparent subject assets, use [background removal](r
 
 ## Choose and make
 
+For multiple candidates, a shortlist, or a cast retake, use [Model Casting](../model-casting/SKILL.md) for the capture contract and approval-to-asset handoff.
+
 For reference-led people/model imagery or casting alternatives, read [model direction](references/model-direction.md) before prompting. Apply its facial checks only to the visible or required person evidence, not every phone-camera or object image.
 
 For photographic framing, available-light relationships or worn outfits, read [capture and styling](references/capture-styling.md). For a style-specific brief, retain the defining cut, material and layer relationships through recasting and local repairs; compare the actual output instead of accepting generic garment labels. Compare actual camera placement, light distribution and garment relationships before choosing a device label or polished product-display default.

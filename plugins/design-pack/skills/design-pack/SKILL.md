@@ -14,7 +14,7 @@ Read [design judgment](references/design-judgment.md) for a new or rejected dire
 - Hero boards and case-study sequences: [portfolio presentation](references/portfolio-presentation.md).
 - UI screens and product flows: [screen production](references/screen-production.md).
 - Other media or a specific craft question: [method index](references/methods.md).
-- Imagery and generated mockups: [Mockup Image](../mockup-image/SKILL.md).
+- [Model Casting](../model-casting/SKILL.md) and [Mockup Image](../mockup-image/SKILL.md).
 
 ## Work visibly
 

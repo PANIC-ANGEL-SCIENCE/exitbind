@@ -7,6 +7,10 @@ publication, host activation, visual improvement or user acceptance. Each entry
 retains the limits stated when it was written. Current methods live in the
 linked skills and references; historical notes do not replace them.
 
+## 0.7.28
+
+Add Model Casting for multi-portrait projects: a shared capture contract, stable candidate decisions, explicit recast/retake semantics, and approved-master handoff. Candidate source only; no production visual or activation claim.
+
 ## 0.7.27
 
 Use Apple HIG for platform hierarchy, navigation, focus and surfaces, and Meta Astryx as the component behavior and theming reference. Preserve product identity and native semantics, with accessible opaque and reduced-motion equivalents. No vendor dependency, asset or aesthetic preset is included.

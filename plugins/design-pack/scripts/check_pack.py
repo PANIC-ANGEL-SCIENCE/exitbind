@@ -40,6 +40,7 @@ EXPECTED = {
     'scripts/check_pack.py', 'scripts/package.py', 'scripts/check_run.py', 'scripts/test_check_run.py', ENTRY, JUDGMENT, OVERLAY,
     'skills/design-pack/templates/screen-run.json',
     'skills/mockup-image/SKILL.md', 'skills/mockup-image/references/image-production.md',
+    'skills/model-casting/SKILL.md',
     'skills/mockup-image/templates/image-brief.md',
     *(f'skills/design-pack/references/{name}.md' for name in REFS),
     *(f'skills/design-pack/templates/{name}.md' for name in
@@ -191,7 +192,10 @@ def check(root):
     }.items():
         if '](' + target + ')' not in texts[source]:
             errors.append('missing mirror selfie route')
-    for name in ('design-pack', 'mockup-image'):
+    for parent in (ENTRY, 'skills/mockup-image/SKILL.md'):
+        if '](../model-casting/SKILL.md)' not in texts[parent]:
+            errors.append('missing model casting route')
+    for name in ('design-pack', 'mockup-image', 'model-casting'):
         if not valid_skill_metadata(texts[f'skills/{name}/SKILL.md'], name):
             errors.append('invalid skill metadata')
     if '](references/screen-production.md)' not in texts[ENTRY]:

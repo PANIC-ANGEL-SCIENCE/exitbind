@@ -1,4 +1,4 @@
-# Design Pack 0.7.27 candidate
+# Design Pack 0.7.28 candidate
 
 A skills-only design partner for turning real content and inspected references into deliberate visual work. It covers interfaces, portfolio presentations, brand, editorial, diagrams, objects, spaces, fashion, motion, sound and 3D. Start at [Design Pack](skills/design-pack/SKILL.md) and load only relevant [methods](skills/design-pack/references/methods.md).
 
@@ -10,6 +10,7 @@ New or substantially rejected directions need construction, not another page of 
 - [Components](skills/design-pack/references/components.md) and [iconography](skills/design-pack/references/iconography.md): source-aware UI contracts, supported customization, meaningful symbols and actual-size optical review without adopting a required library.
 - [Screen production](skills/design-pack/references/screen-production.md): develop the product relationship and meaningful action/state changes alongside the presentation when they affect one another.
 - [Portfolio presentation](skills/design-pack/references/portfolio-presentation.md): compose distinct narrative/evidence roles, not repeated hardware by default.
+- [Model Casting](skills/model-casting/SKILL.md): set a common shoot, cast distinct fictional people, and carry explicit approvals into the final assets.
 - [Mockup Image](skills/mockup-image/SKILL.md): preserve clean asset masters and repair the relevant source layer, avoiding needless whole-board raster degradation.
 - [Source roles](skills/design-pack/references/reference-roles.md): scope constraints by medium and distinguish casting, expression, photographic craft, interface and presentation benchmarks.
 
