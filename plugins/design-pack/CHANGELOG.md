@@ -7,6 +7,10 @@ publication, host activation, visual improvement or user acceptance. Each entry
 retains the limits stated when it was written. Current methods live in the
 linked skills and references; historical notes do not replace them.
 
+## 0.7.28
+
+Add a selectable existing-product improvement method, lightweight private worksheet and evaluation briefs. Separate fresh evidence, preserved behavior and craft review; coordinate only independent work. These are guidance and distribution changes, not a demonstrated behavior or quality gain.
+
 ## 0.7.27
 
 Use Apple HIG for platform hierarchy, navigation, focus and surfaces, and Meta Astryx as the component behavior and theming reference. Preserve product identity and native semantics, with accessible opaque and reduced-motion equivalents. No vendor dependency, asset or aesthetic preset is included.

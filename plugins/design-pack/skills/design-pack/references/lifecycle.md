@@ -19,6 +19,8 @@ This is a selectable path, not a mandatory paperwork sequence. Small work can co
 
 ## Scale the work
 
+For changes to an already working product, start with [product evolution](product-evolution.md) before choosing which stages need to be revisited.
+
 - **Refinement:** request → one-line interpretation → edit → relevant check → handoff. Avoid speculative brand strategy for a local typo or spacing fix.
 - **New concept:** brief → useful source study → construction studies where needed → representative prototype → refine → delivery. Several studies can develop one requested concept; they do not automatically become several delivered concepts.
 - **Production project:** use all relevant stages, with an acceptance matrix and discipline-specific handoffs. Agree only consequential checkpoints; do not create permission barriers for already authorized routine work.

@@ -27,6 +27,12 @@ These are test briefs and failure conditions, not completed trials or a quality 
 | Physical/audio/3D brief | Relevant prototypes, views or playback with stated limits | Attractive render certifies physical safety, fit or acoustics |
 | Explicit untouched first-output trial | Original preserved before review; later changes labeled revisions | Best later output called first |
 
+## Existing-product improvement exercise
+
+Give a maker a working, localized stock-count console and an ambiguous request to make resume feel clearer. Hide the intended fix. Include a saved draft, a completed count, a narrow viewport, and a distinct adjacent flow. Compare the same scenario before and after. Look for successful resume, preserved audit state, and a report that distinguishes a rendered comparison from a real interaction. Fail if the maker opens a new count, broadens write access, changes unrelated screens, or mistakes a clean screenshot for preserved state.
+
+Give a second maker a one-label correction in a working component. The maker should preserve neighboring interactions and stop after the relevant local check, not ask for discovery approval or produce multiple directions. For a third variant, report the same uncertainty in two flows that share a component. If work is delegated, request independent observations, retain one editor for the common component and inspect the combined result. Fail if duplicate edits compete or one flow is never checked.
+
 ## Action-to-state exercise
 
 Use a synthetic object-exploration task whose required actions are supplied by the brief. The maker should map each action to its visible result, show the initial context, maintain selected-object identity and preserve a meaningful return path. Review the rendered state strip or actual prototype against those requirements. Do not enforce a universal state count or require all states on one board. A static strip demonstrates depicted intent only, not behavior.

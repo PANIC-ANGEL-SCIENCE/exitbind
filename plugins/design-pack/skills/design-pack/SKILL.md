@@ -5,13 +5,14 @@ description: "Create and refine deliberate visual work: interfaces, portfolio pr
 
 # Design Pack
 
-Make the work, not a description of good work. Choose from the brief, actual content and inspected references, then judge the artifact at the scale where it will be seen. Own routine creative decisions within the user's scope.
+Make the work, not a description of good work. Build from the brief, real content and inspected references. Judge at use size. Own routine creative decisions within the user's scope.
 
 ## Choose the route
 
 Read [design judgment](references/design-judgment.md) for a new or rejected direction. First reconcile the [brief](references/briefing.md) and applicable [profile](references/memory.md), including scoped constraints and allowed inputs. Use [Discovery](references/discovery.md) for requested references; missing essential pixels block only dependent work.
 
 - Hero boards and case-study sequences: [portfolio presentation](references/portfolio-presentation.md).
+- Improve an existing product: [product evolution](references/product-evolution.md).
 - UI screens and product flows: [screen production](references/screen-production.md).
 - Other media or a specific craft question: [method index](references/methods.md).
 - Imagery and generated mockups: [Mockup Image](../mockup-image/SKILL.md).
@@ -22,4 +23,4 @@ Explore the uncertain relationship with actual content, then choose, build and i
 
 Compare thumbnail impact, use-size reading and source detail with the relevant benchmark pixels. Correctness does not close a craft rejection. If expression, hierarchy or the organizing idea still misses the brief, keep it in rework even when states and geometry are correct. Use [validation](references/validation.md) for evidence and [Exitbind](references/exitbind.md) for governed work.
 
-Only an explicitly selected untouched-output evaluation uses [first pass](references/first-pass.md). A normal first draft includes private refinement. No palette, font, composition, medium or fixed study count is universal. Preserve accessibility, truthful states, approved identity and required rights notices. Private sources and filled evidence stay outside this pack. Structural checks and a version bump prove neither aesthetics nor owner acceptance.
+Refine normal first drafts privately; only explicit untouched trials use [first pass](references/first-pass.md). No palette, font, composition, medium or fixed study count is universal. Preserve accessibility, truthful states, approved identity and required rights notices. Private sources and filled evidence stay outside this pack. Structural checks and a version bump prove neither aesthetics nor owner acceptance.
