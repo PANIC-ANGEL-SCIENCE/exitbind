@@ -11,6 +11,7 @@ Load only the methods needed for the current uncertainty. A small edit does not 
 | Actual text, script, type assets and optical fit | [Typography](typography.md) |
 | Contextual color roles and state pairings | [Color](color.md), [elements](elements.md) |
 | Brand meaning through tokens, components and adaptation | [Brand system](brand-system.md), [template](../templates/brand-system.md) |
+| Diagnose and improve a working product | [Product evolution](product-evolution.md), [improvement note](../templates/product-improvement.md) |
 | App screen or UI mockup, from visual inputs to reviewed output | [Screen production](screen-production.md) |
 | Reusable UI contracts, customization and source/docs/test parity | [Components](components.md), [component brief](../templates/component-brief.md) |
 | Icon meaning, artwork, optical fit and control semantics | [Iconography](iconography.md) |

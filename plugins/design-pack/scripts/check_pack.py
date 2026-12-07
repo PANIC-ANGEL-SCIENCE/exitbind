@@ -12,7 +12,7 @@ from urllib.parse import unquote
 ROOT = Path(__file__).resolve().parents[1]
 REFS = ('aesthetic-construction brand-system briefing color communication-design '
         'design-judgment diagrams direction discovery elements exitbind first-pass '
-        'components iconography interface-craft interface lifecycle memory methods motion-sound physical-design '
+        'components iconography interface-craft interface lifecycle memory methods motion-sound physical-design product-evolution '
         'reference-analysis reference-roles roles screen-production portfolio-presentation spatial typography validation visual-methods').split()
 ENTRY = 'skills/design-pack/SKILL.md'
 JUDGMENT = 'skills/design-pack/references/design-judgment.md'
@@ -43,7 +43,7 @@ EXPECTED = {
     'skills/mockup-image/templates/image-brief.md',
     *(f'skills/design-pack/references/{name}.md' for name in REFS),
     *(f'skills/design-pack/templates/{name}.md' for name in
-      ('brief', 'project-profile', 'handoff', 'brand-system', 'reference-session', 'presentation-brief', 'component-brief')),
+      ('brief', 'project-profile', 'handoff', 'brand-system', 'reference-session', 'presentation-brief', 'component-brief', 'product-improvement')),
 }
 LINK = re.compile(r'\[([^\]]*)\]\(([^)]*)\)')
 REMOTE = re.compile(r'(?:https?|ftp)://[^\s<>"\']+', re.I)
@@ -196,6 +196,14 @@ def check(root):
             errors.append('invalid skill metadata')
     if '](references/screen-production.md)' not in texts[ENTRY]:
         errors.append('missing direct screen production route')
+    for source, target in {
+        ENTRY: 'references/product-evolution.md',
+        'skills/design-pack/references/methods.md': 'product-evolution.md',
+        'skills/design-pack/references/lifecycle.md': 'product-evolution.md',
+        'skills/design-pack/references/product-evolution.md': '../templates/product-improvement.md',
+    }.items():
+        if '](' + target + ')' not in texts[source]:
+            errors.append('missing product evolution route')
     presentation_routes = {
         ENTRY: 'references/portfolio-presentation.md',
         'skills/design-pack/references/methods.md': 'portfolio-presentation.md',
@@ -345,6 +353,10 @@ def self_test():
         return mutation
 
     cases = [
+        ('missing product evolution method', lambda r: (r / 'skills/design-pack/references/product-evolution.md').unlink(), 'package inventory mismatch'),
+        ('product evolution entry route', edit(ENTRY, lambda s: s.replace('](references/product-evolution.md)', '](references/methods.md)')), 'missing product evolution route'),
+        ('product evolution worksheet route', edit('skills/design-pack/references/product-evolution.md', lambda s: s.replace('](../templates/product-improvement.md)', '](lifecycle.md)')), 'missing product evolution route'),
+
         ('missing mirror selfie contracts', lambda r: (r / 'scripts/test_mirror_selfie_guidance.py').unlink(), 'package inventory mismatch'),
         ('missing background method', lambda r: (r / 'skills/mockup-image/references/background-removal.md').unlink(), 'package inventory mismatch'),
         ('background entry route', edit('skills/mockup-image/SKILL.md', lambda s: s.replace('](references/background-removal.md)', '](references/image-production.md)')), 'missing background removal route'),

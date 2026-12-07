@@ -29,7 +29,7 @@ The package checker enforces:
 - Exact file inventory, ordinary UTF-8 files and no symlinks.
 - Shared plugin identity/metadata/version, matching host interface metadata and README version.
 - Unique JSON keys, finite JSON values and blank machine-readable private templates.
-- Confined local Markdown routes, reachability and direct production/discovery routes.
+- Confined local Markdown routes, reachability and direct production/discovery routes, including routing to existing-product improvement and its worksheet.
 - Compact entrypoint and judgment resource bounds, original license notice, and no structural external locators except the manifest schema.
 
 The authoring convention is intentionally narrow. Skill frontmatter has exactly two single-line fields: literal unquoted name and a description encoded as a nonempty JSON double-quoted string. Documentation uses single-line inline relative links. Reference-style links, multiline destinations/labels, HTML comments and anchor tags are rejected. The compact entrypoint does not allow code markup. This checker is not a general YAML or Markdown validator.
