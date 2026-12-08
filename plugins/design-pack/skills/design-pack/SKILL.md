@@ -17,9 +17,9 @@ Read [design judgment](references/design-judgment.md) for a new or rejected dire
 - Other media or a specific craft question: [method index](references/methods.md).
 - Imagery and generated mockups: [Mockup Image](../mockup-image/SKILL.md).
 
-## UI constraint: no row state indicators
+## UI constraint: no row-edge state stripe
 
-Do not use a standalone row state indicator in a list, table, or ledger: no status dot, edge stripe, standalone status icon or badge, or indicator-only column. Where state matters, express it in existing meaningful values or concise text in the relevant content. Preserve semantic status, focus, and selection; removing an indicator must not hide information needed to act. Check representative rendered rows, including exceptions, for both absence of the pattern and retention of the information.
+Do not draw a narrow vertical stripe, border, or accent along a row's edge solely to mark that row as focused, selected, active, or in a particular status. This applies to rows in lists, tables, and ledgers. Preserve accessible keyboard focus, readable selection (such as a full-row fill), and meaningful status text, icons, or badges; those are not prohibited by this rule. In rendered states, check that ordinary table rules are unchanged and that focus and selection are still perceivable without an edge stripe.
 
 ## Work visibly
 
