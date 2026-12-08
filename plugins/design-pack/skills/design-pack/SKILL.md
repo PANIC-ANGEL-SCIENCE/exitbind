@@ -17,6 +17,10 @@ Read [design judgment](references/design-judgment.md) for a new or rejected dire
 - Other media or a specific craft question: [method index](references/methods.md).
 - Imagery and generated mockups: [Mockup Image](../mockup-image/SKILL.md).
 
+## UI constraint: no row state indicators
+
+Do not use a standalone row state indicator in a list, table, or ledger: no status dot, edge stripe, standalone status icon or badge, or indicator-only column. Where state matters, express it in existing meaningful values or concise text in the relevant content. Preserve semantic status, focus, and selection; removing an indicator must not hide information needed to act. Check representative rendered rows, including exceptions, for both absence of the pattern and retention of the information.
+
 ## Work visibly
 
 Explore the uncertain relationship with actual content, then choose, build and inspect. A prompt or checklist is not a composition study. Choose asset-first, composition-first or coupled development according to the uncertainty; precision and reuse call for clean masters, not a universal production order. For connected pages, build the sequence before polishing isolated boards. Honor explicit control silhouettes and naming language at use size.
