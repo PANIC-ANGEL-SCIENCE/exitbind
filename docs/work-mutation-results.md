@@ -18,6 +18,10 @@ The Lead supplies semantic decisions and reasons. The projection does not
 execute a choice, grant rights or bypass the pre-edit governor. Binding changes
 require reacquisition; old action forms remain stale and are refused.
 
+The `actorAction` value distinguishes host delegation, CLI execution and a
+human decision. For a reviewer whose compact response needs detail,
+`effectiveAction.detailPath` names the field with the current read-only route.
+
 The legacy section routes in `current.details` also use explicit
 `sameExecutableRequired` and `sameConfigRequired` markers for unusually long
 paths. Reuse those exact invocation arguments before executing such a route.
@@ -45,6 +49,10 @@ the recorded check result passed or the mutation was another successful
 operation. Read the checker's `result.kind` and `result.code` or
 `result.signal` separately. An invalid request or an error before recording
 exits nonzero without a recorded check event.
+
+For a new result, pass the artifact body to `work return` on stdin. Use
+`--result-ref` only to resume a held Worker completion, `--artifact` with
+`work evidence`, and `--artifact-file` with `work fill`.
 
 `eventSha256` is the event from this invocation. `reference.headEventSha256`
 may be a later head and must not replace `eventSha256`. The `next` object is a

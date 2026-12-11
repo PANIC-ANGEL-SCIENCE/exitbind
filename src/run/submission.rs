@@ -352,6 +352,17 @@ where
         }
         let artifact = artifact()?;
         let artifact_value = crate::run::artifact::evidence(loaded, artifact_root, &artifact)?;
+        if assignment["role"] == "reviewer" && outcome == "approved" {
+            super::review_receipt::validate_approval(
+                loaded,
+                &state,
+                &events,
+                &source,
+                known_work.as_deref(),
+                &assignment,
+                &artifact_value,
+            )?;
+        }
         let saved_native = if matches!(assignment["role"].as_str(), Some("worker" | "reviewer")) {
             crate::project::continuation::runtime::allow_saved_result(
                 loaded,

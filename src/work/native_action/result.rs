@@ -33,6 +33,32 @@ pub(super) fn role_schema(role: &str) -> Result<&'static str, String> {
     Ok(schema.as_str())
 }
 
+pub(super) fn require_review_receipts(schema: &mut Value) {
+    schema["required"]
+        .as_array_mut()
+        .expect("native role schema has required fields")
+        .push(json!("reviewReceipts"));
+    schema["properties"]["reviewReceipts"] = json!({
+        "type": "array",
+        "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["checkEventSha256", "executionSha256", "recipient", "assignment",
+                "binding", "bytes", "sha256", "possessionSha256"],
+            "properties": {
+                "checkEventSha256": {"type": "string"},
+                "executionSha256": {"type": "string"},
+                "recipient": {"type": "string"},
+                "assignment": {"type": "string"},
+                "binding": {"type": "string"},
+                "bytes": {"type": "integer"},
+                "sha256": {"type": "string"},
+                "possessionSha256": {"type": "string"}
+            }
+        }
+    });
+}
+
 fn schema_text(role: &str) -> String {
     crate::kernel::result_contract::native_schema_text(role)
         .expect("known native role must have a schema")
@@ -50,12 +76,22 @@ pub(super) fn allowed_outcome<'a>(role: &str, outcome: &'a str) -> Result<&'a st
 }
 
 pub(super) fn validate_final_result<'a>(role: &str, result: &'a Value) -> Result<&'a str, String> {
+    validate_final_result_for_delivery(role, result, None)
+}
+
+pub(super) fn validate_final_result_for_delivery<'a>(
+    role: &str,
+    result: &'a Value,
+    review_receipts: Option<&Value>,
+) -> Result<&'a str, String> {
     let object = result
         .as_object()
         .ok_or_else(|| format!("native {role} result must be an object"))?;
     if object.keys().any(|key| {
         !(matches!(key.as_str(), "outcome" | "summary" | "reason")
-            || (role == "reviewer" && key == "evidenceReferences"))
+            || (role == "reviewer"
+                && (key == "evidenceReferences"
+                    || (review_receipts.is_some() && key == "reviewReceipts"))))
     }) {
         return Err(format!("native {role} result contains an undeclared field"));
     }
@@ -111,7 +147,34 @@ pub(super) fn validate_final_result<'a>(role: &str, result: &'a Value) -> Result
             return Err("native reviewer reason does not match its outcome".into());
         }
     }
-    allowed_outcome(role, object["outcome"].as_str().unwrap_or(""))
+    let outcome = allowed_outcome(role, object["outcome"].as_str().unwrap_or(""))?;
+    if let Some(receipts) = review_receipts {
+        let proofs = result["reviewReceipts"]
+            .as_array()
+            .ok_or("native receipt-backed reviewer result needs reviewReceipts")?;
+        if outcome == "approved" {
+            let entries = receipts["receipts"]
+                .as_array()
+                .filter(|entries| !entries.is_empty() && entries.len() == proofs.len())
+                .ok_or("approval must include each selected checker receipt proof")?;
+            for (entry, proof) in entries.iter().zip(proofs) {
+                let original = entry["contentHex"]
+                    .as_str()
+                    .and_then(|hex| super::hex_decode(hex).ok())
+                    .ok_or("native reviewer receipt bytes are unavailable")?;
+                crate::run::review_receipt::validate_proof(
+                    entry["expected"].clone(),
+                    &original,
+                    proof,
+                )?;
+            }
+        } else if !proofs.is_empty() {
+            return Err(
+                "a native reviewer diagnostic must use an empty reviewReceipts array".into(),
+            );
+        }
+    }
+    Ok(outcome)
 }
 
 pub(super) fn projected_result(

@@ -1763,6 +1763,225 @@ fn begin_step(fixture: &Fixture, review: &str, basis: bool) -> Value {
     fixture.json(&args, b"")
 }
 
+#[test]
+fn receipt_backed_review_checks_original_bytes_and_current_execution() {
+    let fixture = Fixture::new("review-check-receipt");
+    let counter = fixture.sidecar.join("invoked");
+    let check = format!(
+        "if test -e '{}'; then printf 'fresh receipt'; else touch '{}'; printf 'older receipt'; exit 1; fi",
+        counter.display(),
+        counter.display()
+    );
+    let (work, initial) = fixture.begin(&check, true);
+    fixture.execute_choice(
+        &fixture.choice(&initial, "scoped"),
+        &[("<REASON>", "review exact checker output")],
+        b"scope",
+    );
+    let worker = fixture.next(&work);
+    fixture.json(
+        &[
+            "work",
+            "return",
+            &work,
+            worker["assignment"].as_str().unwrap(),
+            "--outcome",
+            "completed",
+        ],
+        b"complete artifact",
+    );
+    let pending = fixture.json(&["work", "detail", &work, "--json"], b"");
+    assert_eq!(
+        pending["sections"]["evidence"]["deliveryStatus"]["artifact"],
+        "complete"
+    );
+    assert_eq!(
+        pending["sections"]["evidence"]["deliveryStatus"]["check"],
+        "pending"
+    );
+
+    let failed = fixture.call(&["work", "check", &work, "--review-receipt"], b"");
+    assert!(!failed.status.success(), "{}", text(&failed));
+    let failed: Value = serde_json::from_slice(&failed.stdout).unwrap();
+    assert_eq!(failed["result"]["code"], 1, "{failed}");
+    let prior = fixture.run_route(&failed["nextAction"]);
+    assert!(prior.status.success(), "{}", text(&prior));
+    let prior: Value = serde_json::from_slice(&prior.stdout).unwrap();
+    let lead = fixture.next(&work);
+    fixture.execute_choice(
+        &fixture.choice(&lead, "environmental"),
+        &[(
+            "<REASON>",
+            "External fixture counter deliberately failed the first execution",
+        )],
+        b"",
+    );
+
+    // The authorized retry keeps the selection from the original admission.
+    let checked = fixture.json(&["work", "check", &work], b"");
+    let compact = fixture.call(&["work", "next", &work, "--json"], b"");
+    assert!(
+        compact.status.success() && compact.stdout.len() <= 8192,
+        "{}",
+        text(&compact)
+    );
+    let compact: Value = serde_json::from_slice(&compact.stdout).unwrap();
+    assert_eq!(compact["effectiveAction"]["actorAction"], "host");
+    assert_eq!(compact["effectiveAction"]["requiresDetail"], true);
+    let detail_pointer = format!(
+        "/{}",
+        compact["effectiveAction"]["detailPath"]
+            .as_str()
+            .unwrap()
+            .replace('.', "/")
+    );
+    let detail = fixture.run_route(compact.pointer(&detail_pointer).unwrap());
+    assert!(detail.status.success(), "{}", text(&detail));
+    let detail: Value = serde_json::from_slice(&detail.stdout).unwrap();
+    let entry = &detail["sections"]["evidence"]["reviewReceipts"]["receipts"][0];
+    let opened = fixture.run_route(&entry["open"]);
+    assert!(opened.status.success(), "{}", text(&opened));
+    let opened: Value = serde_json::from_slice(&opened.stdout).unwrap();
+    assert_eq!(opened["expected"], entry["expected"]);
+    assert_eq!(
+        opened["expected"]["checkEventSha256"],
+        checked["eventSha256"]
+    );
+    assert_eq!(opened["contentHex"], "66726573682072656365697074");
+    assert_eq!(opened["expected"]["bytes"], b"fresh receipt".len());
+    assert_eq!(
+        opened["expected"]["sha256"],
+        format!("{:x}", Sha256::digest(b"fresh receipt"))
+    );
+    let mut proof = opened["expected"].clone();
+    let binding = detail["binding"].as_str().unwrap();
+    let make_possession = |execution: &Value, bytes: &[u8]| {
+        let mut digest = Sha256::new();
+        digest.update(format!(
+            "exitbind-review-receipt-v1\n{binding}\n{}\n",
+            execution.as_str().unwrap()
+        ));
+        digest.update(bytes);
+        json!(format!("{:x}", digest.finalize()))
+    };
+    proof["possessionSha256"] = make_possession(&proof["executionSha256"], b"fresh receipt");
+    let submission = |proof: &Value| {
+        serde_json::to_vec(&json!({
+            "summary": "Verified original receipt before deciding",
+            "reviewReceipts": [proof]
+        }))
+        .unwrap()
+    };
+    let reviewer = detail["recipient"]["assignment"].as_str().unwrap();
+    let verdict = [
+        "work",
+        "return",
+        &work,
+        reviewer,
+        "--current-binding",
+        binding,
+        "--outcome",
+        "approved",
+    ];
+    let receipt_argv = fixture.expand_command(&json!({"argv":entry["open"]["command"]}));
+    assert!(
+        detail["sections"]["assignment"]["assignment"]["context"]["evidence"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item.get("checkLogRef").is_none())
+    );
+    let mut no_recipient = receipt_argv.clone();
+    let recipient_option = no_recipient
+        .iter()
+        .position(|arg| arg == "--recipient")
+        .unwrap();
+    no_recipient.drain(recipient_option..=recipient_option + 1);
+    let denied = fixture.run_argv(&no_recipient, b"");
+    assert!(!denied.status.success() && !text(&denied).contains("contentHex"));
+    let wrong_recipient: Vec<_> = receipt_argv
+        .into_iter()
+        .map(|arg| {
+            if arg == "reviewer" {
+                "worker".into()
+            } else {
+                arg
+            }
+        })
+        .collect();
+    let denied = fixture.run_argv(&wrong_recipient, b"");
+    assert!(
+        !denied.status.success() && !text(&denied).contains("contentHex"),
+        "{}",
+        text(&denied)
+    );
+
+    let old_event = &prior["event"];
+    assert_eq!(old_event["inputsSha256"], entry["inputsSha256"]);
+    let mut substituted = proof.clone();
+    substituted["checkEventSha256"] = old_event["eventSha256"].clone();
+    substituted["executionSha256"] = old_event["observationEventSha256"].clone();
+    substituted["sha256"] = json!(format!("{:x}", Sha256::digest(b"older receipt")));
+    substituted["possessionSha256"] =
+        make_possession(&substituted["executionSha256"], b"older receipt");
+    let rejected = fixture.call(&verdict, &submission(&substituted));
+    assert!(!rejected.status.success(), "{}", text(&rejected));
+    assert!(text(&rejected).contains("exact current reviewer assignment or check execution"));
+    let mut wrong_bytes = proof.clone();
+    wrong_bytes["sha256"] = substituted["sha256"].clone();
+    wrong_bytes["possessionSha256"] = make_possession(&proof["executionSha256"], b"older receipt");
+    let rejected = fixture.call(&verdict, &submission(&wrong_bytes));
+    assert!(!rejected.status.success(), "{}", text(&rejected));
+
+    let rejected = fixture.call(&verdict, b"{}");
+    assert!(!rejected.status.success(), "{}", text(&rejected));
+    let mut invalid = verdict.to_vec();
+    invalid.extend(["--artifact", "ignored.json"]);
+    assert!(!fixture.call(&invalid, &submission(&proof)).status.success());
+
+    let event = fixture.run_route(&checked["nextAction"]);
+    assert!(event.status.success(), "{}", text(&event));
+    let event: Value = serde_json::from_slice(&event.stdout).unwrap();
+    let receipt = fixture
+        .root
+        .join(event["event"]["stdout"]["path"].as_str().unwrap());
+    fs::write(&receipt, b"altered bytes").unwrap();
+    let denied = fixture.run_route(&entry["open"]);
+    assert!(
+        !denied.status.success() && !text(&denied).contains("contentHex"),
+        "{}",
+        text(&denied)
+    );
+    assert!(!fixture.call(&verdict, &submission(&proof)).status.success());
+    fs::remove_file(&receipt).unwrap();
+    assert!(!fixture.call(&verdict, &submission(&proof)).status.success());
+    fs::write(&receipt, b"fresh receipt").unwrap();
+
+    let drift = fixture.root.join("changed-after-open.txt");
+    fs::write(&drift, b"candidate drift").unwrap();
+    let stale_read = fixture.run_route(&entry["open"]);
+    assert!(
+        !stale_read.status.success() && !text(&stale_read).contains("contentHex"),
+        "{}",
+        text(&stale_read)
+    );
+    assert!(!fixture.call(&verdict, &submission(&proof)).status.success());
+    fs::remove_file(drift).unwrap();
+    let before = fixture.json(&["work", "detail", &work, "--json"], b"");
+    assert_eq!(before["binding"], binding);
+    let result = fixture.json(&verdict, &submission(&proof));
+    assert_eq!(result["outcome"], "approved");
+    assert!(!fixture.call(&verdict, &submission(&proof)).status.success());
+    let resumed = fixture.json(&["work", "resume", "--json"], b"");
+    assert_eq!(resumed["effectiveAction"]["kind"], "lead_decision");
+    let after = fixture.run_route(&entry["open"]);
+    assert!(
+        !after.status.success() && !text(&after).contains("contentHex"),
+        "{}",
+        text(&after)
+    );
+}
+
 fn advance_to_check(fixture: &Fixture, review: &str) -> (String, Value) {
     let started = begin_step(fixture, review, false);
     let work = started["work"].as_str().unwrap().to_owned();

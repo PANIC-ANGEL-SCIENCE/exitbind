@@ -66,6 +66,7 @@ pub(crate) fn project(response: &Value) -> Value {
         Value::Null
     };
     json!({"version":1,"delegation":delegation,"exists":exists,"kind":if exists { json!(kind) } else { Value::Null },
+        "actorAction":if exists { match kind { Some("spawn") => "host", Some("check") => "cli", _ => "human_decision" } } else { "none" },
         "state":if exists { "action" } else if done { "done" } else if blocked { "blocked" } else { "unknown" },
         "binding":binding,"readiness":current["readiness"],"effect":effect,
         "command":if exists { forms["mechanicalAction"]["command"].clone() } else { Value::Null },

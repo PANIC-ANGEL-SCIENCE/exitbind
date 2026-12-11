@@ -87,6 +87,7 @@ pub(super) fn build(
             sandbox: sandbox.as_deref(),
         },
     )?;
+    let receipt_backed = current["receiptBackedReview"] == true;
     let evidence_route = if let Some(evidence) = review_evidence {
         let mut route = String::from("Use every verified current worker result below. The evidenceReferences array must contain every listed ref token in order; put file lines and check observations in summary. The exact originals are already included in CURRENT READABLE ASSIGNMENT, EVIDENCE AND TASKS; use CURRENT SCOPED READ ROUTES only for a later refresh; surrounding ledger references use that same executable/config with work expand. Do not reconstruct upstream artifacts from git or summaries. For unavailable, reason must be provider_quota, rate_limit, or provider_unavailable; for rework use review_finding; for blocked use blocked; for approved use an empty reason.\n");
         for item in evidence {
@@ -94,6 +95,9 @@ pub(super) fn build(
                 "\nVERIFIED WORKER RESULT (reference {}, sha256 {}):\n{}\n",
                 item.reference, item.sha256, "included in readable evidence below"
             ));
+        }
+        if receipt_backed {
+            route.push_str("\nFor approval, use every original in evidence.reviewReceipts.receipts below. Decode each contentHex, verify its byte length and SHA-256 against expected, and match its execution and binding to the current check. Include reviewReceipts in the final JSON in the same order. Each proof is the expected object plus possessionSha256: SHA-256 of UTF-8 exitbind-review-receipt-v1, LF, binding, LF, executionSha256, LF, then the decoded original bytes. For a diagnostic verdict, return reviewReceipts: [].\n");
         }
         route
     } else if role == "reviewer" {
@@ -151,7 +155,12 @@ pub(super) fn build(
     let role_guidance =
         native_lifecycle_guidance(role, options.controlled_effects, sandbox.as_deref());
     let prompt = format!(
-        "You are the native Codex {role} for one governed Exitbind assignment. Follow the supplied profile and verified assignment. Work only within the declared boundary. This packet is already bound; a continuation lookup is unnecessary. Required assignment, evidence and goal/task conditions are resolved and verified below before this launch. No paging, hex decoding, checksum or JSON-join code is needed. {result_text}\n{role_guidance}\n\nPROFILE BYTES (reviewed role guidance; exact bytes):\n{profile}\n\n{mediator_instructions}\nCURRENT STABLE PROJECT RULES (verified complete current bytes):\n{stable}\nCURRENT VOLATILE NATIVE PROJECT CONTEXT (verified immediately before launch):\n{tool_binding}{volatile}\n\n{evidence_route}\nCURRENT READABLE ASSIGNMENT, EVIDENCE AND TASKS (canonical packet SHA-256 {canonical_sha}; context.digest belongs to the full canonical context; equal aliases are described by projection):\n{packet}\n\nCURRENT SCOPED READ ROUTES (read only; current binding):\n{current_binding}\n",
+        "You are the native Codex {role} for one governed Exitbind assignment. Follow the supplied profile and verified assignment. Work only within the declared boundary. This packet is already bound; a continuation lookup is unnecessary. Required assignment, evidence and goal/task conditions are resolved and verified below before this launch. {evidence_guidance} {result_text}\n{role_guidance}\n\nPROFILE BYTES (reviewed role guidance; exact bytes):\n{profile}\n\n{mediator_instructions}\nCURRENT STABLE PROJECT RULES (verified complete current bytes):\n{stable}\nCURRENT VOLATILE NATIVE PROJECT CONTEXT (verified immediately before launch):\n{tool_binding}{volatile}\n\n{evidence_route}\nCURRENT READABLE ASSIGNMENT, EVIDENCE AND TASKS (canonical packet SHA-256 {canonical_sha}; context.digest belongs to the full canonical context; equal aliases are described by projection):\n{packet}\n\nCURRENT SCOPED READ ROUTES (read only; current binding):\n{current_binding}\n",
+        evidence_guidance = if receipt_backed {
+            "Verify the selected checker receipt as instructed below."
+        } else {
+            "No paging, hex decoding, checksum or JSON-join code is needed."
+        },
         result_text = result::TEXT_GUIDANCE,
         role_guidance = role_guidance,
         canonical_sha = hash::value(assignment),

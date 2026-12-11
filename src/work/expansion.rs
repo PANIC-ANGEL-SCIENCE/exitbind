@@ -23,6 +23,9 @@ pub(super) fn attach_compact_log_routes(
 /// Paths and hashes supplied by a caller are never accepted as a substitute
 /// for the packet-bound reference.
 pub(crate) fn expand(loaded: &Loaded, work: &str, reference: &str) -> Result<Value, String> {
+    if super::review_receipt::is_reference(reference) {
+        return Err("reviewer receipt expansion requires the authorized recipient".into());
+    }
     let ledger = resolve(loaded, work)?;
     let snapshot = run::RunSnapshot::capture(loaded, &ledger)?;
     let next = next_from(loaded, work, &snapshot)?;

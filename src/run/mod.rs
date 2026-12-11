@@ -90,7 +90,9 @@ use self::ledger::{
     append, claim_path, ledger_path, load, load_at, obtain_claim, predecessor, rollback_claim,
     with_lock,
 };
+pub(crate) use self::observed_check::observe_check_with_receipt;
 pub use self::observed_check::{observe_check, observe_check_for_requirement};
+pub(crate) mod review_receipt;
 pub(crate) use self::result_reference::result_ref_evidence;
 use self::{error as run_error, ledger as run_ledger, state as run_state};
 use crate::{

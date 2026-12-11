@@ -208,6 +208,7 @@ pub(crate) const NOT_PATHS: &[&str] = &[
     "step",
     "agent",
     "role",
+    "recipient",
     "artifact-root",
     "choice",
     "first-work",

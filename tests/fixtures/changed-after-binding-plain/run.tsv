@@ -82,6 +82,8 @@ Integrity	src/run/quarantine/admission/followup.rs	follow-up check event differs
 Integrity	src/run/quarantine/verification.rs	verification admission differs from its frozen inputs or command
 TypedRunDrift	src/run/reducer.rs	artifact drift detected:
 TypedRunDrift	src/run/reducer.rs	tested inputs drift detected after run start
+# Verifies caller-supplied reviewer, execution, and possession identity even when the Work inputs have not changed.
+Identity	src/run/review_receipt.rs	approval receipt differs from the exact current reviewer assignment or check execution
 NotCurrentState	src/run/state/apply.rs	agent '{}' is not currently pending
 Integrity	src/run/state/apply.rs	carried re-plan is missing its assignment packet binding
 Integrity	src/run/state/apply.rs	protection is bound to a stale subject

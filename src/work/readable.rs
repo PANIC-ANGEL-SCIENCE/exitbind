@@ -146,6 +146,7 @@ pub(crate) fn public_context_identities(detail: &Value) -> Option<Value> {
         snapshot.remove("inputsSha256");
     }
     let mut selected_evidence = sections["evidence"].clone();
+    selected_evidence.as_object_mut()?.remove("deliveryStatus");
     for item in selected_evidence["items"].as_array_mut()? {
         let object = item.as_object_mut()?;
         let transport_reference = match object.get("reference") {
@@ -794,6 +795,7 @@ fn rename_evidence_id(value: &mut Value, old: &str, new: &str) -> Option<()> {
 
 fn public_actor_evidence(value: &Value) -> Option<Value> {
     let mut evidence = value.clone();
+    evidence.as_object_mut()?.remove("deliveryStatus");
     for item in evidence["items"].as_array_mut()? {
         rename_evidence_id(item, "eventSha256", "evidenceId")?;
         let reference = item.get("reference");
@@ -1135,6 +1137,44 @@ pub(super) fn grouped_sections(
     }
     sections.insert("assignment".into(), assignment);
     let mut evidence = super::details::readable_evidence(loaded, snapshot, next)?;
+    let state = snapshot.state();
+    let targets = snapshot.status_view()?["checks"]["targets"].clone();
+    let observation = &state["checkObservation"];
+    let check_status = if observation.is_object() {
+        if observation["state"] == "running" {
+            "running"
+        } else {
+            "unknown"
+        }
+    } else if let Some(targets) = targets.as_array().filter(|targets| !targets.is_empty()) {
+        if targets.iter().any(|target| target["status"] == "failed") {
+            "failed"
+        } else if targets.iter().all(|target| target["status"] == "passed") {
+            "passed"
+        } else {
+            "pending"
+        }
+    } else {
+        "unavailable"
+    };
+    evidence["deliveryStatus"] = json!({
+        "artifact": if evidence["items"].as_array().is_some_and(|items| items.iter().any(|item|
+            item["outcome"] == "completed" && item["historical"] == false
+                && item["artifact"]["verified"] == true && item["artifact"]["complete"] == true
+        )) { "complete" } else { "unavailable" },
+        "check": check_status,
+        "targets": targets,
+        "subjects": {
+            "candidate": state["subject"]["sha256"],
+            "basis": state["basis"]["sha256"],
+            "inputsSha256": snapshot.current_input_sha256(),
+        },
+    });
+    if let Some(receipts) =
+        super::review_receipt::projection(loaded, work, snapshot, next, binding)?
+    {
+        evidence["reviewReceipts"] = receipts;
+    }
     evidence["earlyEvidence"] = super::early_evidence::projection(loaded, work, snapshot)?;
     evidence["preReturn"] = crate::run::pre_return::projection(loaded, work)?;
     for item in evidence["items"].as_array_mut().unwrap() {

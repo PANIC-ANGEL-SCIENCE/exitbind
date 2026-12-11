@@ -102,11 +102,7 @@ fn retain_partial_child_prepare(
     child: &Value,
     config: &std::path::Path,
 ) -> Result<(), String> {
-    let fits = |value: &Value| {
-        serde_json::to_vec(value)
-            .map(|bytes| bytes.len() < crate::work::compact::MAX_RESPONSE_BYTES)
-            .map_err(|error| error.to_string())
-    };
+    let fits = compact_read_fits;
     if current_child_prepare(value, child, config) {
         value["next"]["prepareChild"] = child.clone();
         if fits(value)? {
@@ -1311,6 +1307,42 @@ mod navigation_delta_tests {
 mod public_step_metadata_tests {
     use super::*;
 
+    #[test]
+    fn compact_review_budget_reserves_detail_annotation() {
+        let mut value = json!({
+            "current":{"recipient":{"role":"reviewer"}},
+            "effectiveAction":{"kind":"spawn","actorAction":"host","requiresDetail":false},
+            "full":{"readOnly":true,"sameExecutableRequired":false,"sameConfigRequired":false,
+                "command":["/tmp/exitbind","work","detail","w","--json","--config","/tmp/config"]},
+            "padding":""
+        });
+        let limit = crate::work::compact::MAX_RESPONSE_BYTES;
+        let base = serde_json::to_vec(&value).unwrap().len();
+        value["padding"] = json!("x".repeat(limit - base - 1));
+        assert_eq!(serde_json::to_vec(&value).unwrap().len(), limit - 1);
+        assert_eq!(review_detail_path(&value), Some("full"));
+        assert!(!compact_read_fits(&value).unwrap());
+
+        value["currentDelivery"]["requiredContentComplete"] = json!(true);
+        value["padding"] = json!("x".repeat(limit - base - 60));
+        assert!(compact_read_fits(&value).unwrap());
+        assert_eq!(review_detail_path(&value), None);
+        value["currentDelivery"]["requiredContentComplete"] = json!(false);
+        value["padding"] = json!("");
+        let full = value.as_object_mut().unwrap().remove("full").unwrap();
+        value["recovery"] = full;
+        assert_eq!(review_detail_path(&value), Some("recovery"));
+        assert!(compact_read_fits(&value).unwrap());
+
+        let original = value["effectiveAction"].clone();
+        mark_review_detail(&mut value, "recovery");
+        crate::emitted::omit_commands(&mut value["recovery"]);
+        assert!(value["recovery"].get("command").is_none());
+        reconcile_partial_review_detail(&mut value, original.clone());
+        assert_eq!(value["effectiveAction"], original);
+        assert_eq!(review_detail_path(&value), None);
+    }
+
     fn scoped_step(available: bool) -> Value {
         let executable = crate::emitted::executable().unwrap();
         let scope = json!({"state":if available { "validated_current_caller_unbound" } else { "unavailable" },
@@ -1826,11 +1858,7 @@ fn print_compact_read(loaded: &config::Loaded, value: &serde_json::Value) -> Res
             }
         }
     }
-    let fits = |value: &serde_json::Value| {
-        serde_json::to_vec(value)
-            .map(|bytes| bytes.len() < crate::work::compact::MAX_RESPONSE_BYTES)
-            .map_err(|error| error.to_string())
-    };
+    let fits = compact_read_fits;
     // Reuse the continuation owner's read-only route before dropping whole
     // commands. The full Work detail route is not a continuation read.
     if !fits(&value)? {
@@ -1960,9 +1988,19 @@ fn print_compact_read(loaded: &config::Loaded, value: &serde_json::Value) -> Res
             }
         });
         if !fits(&value)? || child_omitted || continuation_omitted {
+            // The partial renderer relocates the exact read to `recovery`.
+            // Include its reviewer annotation when budgeting effectiveAction.
+            let original_action = (needs_review_detail(&value) && complete_detail_route(&route))
+                .then(|| value["effectiveAction"].clone());
+            if original_action.is_some() {
+                mark_review_detail(&mut value, "recovery");
+            }
             value = crate::work::compact::semantic_partial(&value, route, continuation)?;
             if let Some(child) = child_prepare.as_ref() {
                 retain_partial_child_prepare(&mut value, child, &loaded.path)?;
+            }
+            if let Some(action) = original_action {
+                reconcile_partial_review_detail(&mut value, action);
             }
         }
     }
@@ -1987,7 +2025,86 @@ fn print_compact_read(loaded: &config::Loaded, value: &serde_json::Value) -> Res
             value = consolidated;
         }
     }
+    if let Some(path) = review_detail_path(&value) {
+        mark_review_detail(&mut value, path);
+    }
+    if !fits(&value)? {
+        return Err("compact current detail exceeds the response bound".into());
+    }
     print_json(&value)
+}
+
+fn compact_read_fits(value: &Value) -> Result<bool, String> {
+    let mut annotated;
+    let value = if let Some(path) = review_detail_path(value).filter(|path| {
+        value["effectiveAction"]["requiresDetail"] != true
+            || value["effectiveAction"]["detailPath"] != *path
+    }) {
+        annotated = value.clone();
+        mark_review_detail(&mut annotated, path);
+        &annotated
+    } else {
+        value
+    };
+    serde_json::to_vec(value)
+        .map(|bytes| bytes.len() < crate::work::compact::MAX_RESPONSE_BYTES)
+        .map_err(|error| error.to_string())
+}
+
+fn needs_review_detail(value: &Value) -> bool {
+    value["effectiveAction"]["kind"] == "spawn"
+        && (value["current"]["recipient"]["role"] == "reviewer"
+            || value["next"]["role"] == "reviewer")
+        && value["currentDelivery"]["requiredContentComplete"] != true
+}
+
+fn complete_detail_route(route: &Value) -> bool {
+    route["readOnly"] == true
+        && route["sameExecutableRequired"] != true
+        && route["sameConfigRequired"] != true
+        && route["command"]
+            .as_array()
+            .is_some_and(|argv| !argv.is_empty())
+}
+
+fn review_detail_path(value: &Value) -> Option<&'static str> {
+    if !needs_review_detail(value) {
+        return None;
+    }
+    [
+        ("recovery", "/recovery"),
+        ("full", "/full"),
+        ("effectiveAction.detail", "/effectiveAction/detail"),
+        ("current.details.grouped", "/current/details/grouped"),
+        (
+            "next.current.details.grouped",
+            "/next/current/details/grouped",
+        ),
+        (
+            "transportCompletion.recovery",
+            "/transportCompletion/recovery",
+        ),
+    ]
+    .into_iter()
+    .find_map(|(name, pointer)| {
+        value
+            .pointer(pointer)
+            .is_some_and(complete_detail_route)
+            .then_some(name)
+    })
+}
+
+fn mark_review_detail(value: &mut Value, path: &str) {
+    value["effectiveAction"]["requiresDetail"] = json!(true);
+    value["effectiveAction"]["detailPath"] = json!(path);
+}
+
+fn reconcile_partial_review_detail(value: &mut Value, original_action: Value) {
+    if let Some(path) = review_detail_path(value) {
+        mark_review_detail(value, path);
+    } else if value["effectiveAction"].is_object() {
+        value["effectiveAction"] = original_action;
+    }
 }
 
 fn print_step_json(loaded: &config::Loaded, value: &serde_json::Value) -> Result<(), String> {
@@ -2713,12 +2830,13 @@ pub(super) fn work_command(l: &config::Loaded, a: &Arguments) -> Result<(), Stri
             print_work_json(&value)
         }
         "check" => {
-            args::assert_options("work check", a, &["config", "json", "timeout-ms"])?;
+            args::assert_options("work check", a, &["config", "json", "timeout-ms", "review-receipt"])?;
             args::assert_positionals("work check", a, 2)?;
             let result = match crate::work::check_with_timeout(
                 l,
                 positional(a, 1, "work check requires WORK")?,
                 a.options.get("timeout-ms").map(String::as_str),
+                a.flags.contains_key("review-receipt"),
             ) {
                 Ok(result) => result,
                 Err(error) => {
@@ -2750,8 +2868,14 @@ pub(super) fn work_command(l: &config::Loaded, a: &Arguments) -> Result<(), Stri
             )?)
         }
         "expand" => {
-            args::assert_options("work expand", a, &["config", "json"])?;
+            args::assert_options("work expand", a, &["config", "json", "recipient"])?;
             args::assert_positionals("work expand", a, 3)?;
+            if let Some(recipient) = a.options.get("recipient") {
+                return print_work_json(&crate::work::review_receipt::open(
+                    l, positional(a, 1, "work expand requires WORK REF")?,
+                    positional(a, 2, "work expand requires WORK REF")?, recipient,
+                )?);
+            }
             let expanded = crate::work::expand(
                 l,
                 positional(a, 1, "work expand requires WORK REF")?,

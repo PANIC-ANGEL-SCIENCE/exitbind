@@ -44,6 +44,17 @@ pub fn observe_check_for_requirement(
     requirement_id: Option<&str>,
     timeout_ms: Option<&str>,
 ) -> Result<Value, String> {
+    observe_check_with_receipt(loaded, ledger, target, requirement_id, timeout_ms, false)
+}
+
+pub(crate) fn observe_check_with_receipt(
+    loaded: &Loaded,
+    ledger: &str,
+    target: &str,
+    requirement_id: Option<&str>,
+    timeout_ms: Option<&str>,
+    review_receipt: bool,
+) -> Result<Value, String> {
     let timeout_ms = check_observation::timeout(timeout_ms)?;
     if let Some(replay) = check_observation::replay_for_operation(
         loaded,
@@ -78,6 +89,14 @@ pub fn observe_check_for_requirement(
         }
         let (_, events, mut source) = load_at(loaded, &path)?;
         let state = reduce_live(loaded, &events)?;
+        if review_receipt
+            && (state["checkObservationProtocol"] != check_observation::PROTOCOL
+                || state["reviewPolicy"]["decision"] != "required")
+        {
+            return Err("--review-receipt requires an admitted check with required review".into());
+        }
+        let review_receipt =
+            review_receipt || super::review_receipt::chosen(&events, target, requirement_id);
         if state["version"].as_u64().unwrap_or(0) < 4 {
             return Err("observe-check requires a newly created checked run".into());
         }
@@ -110,6 +129,9 @@ pub fn observe_check_for_requirement(
                 crate::producer::build_identity()["executableSha256"].clone()
             } else { Value::Null },
         });
+        if review_receipt {
+            identity["reviewReceipt"] = json!(true);
+        }
         let preparation_operation_id = hash::value(&json!({
             "identity": identity,
             "ledgerSourceSha256": hash::text(&source),
@@ -328,6 +350,9 @@ pub fn observe_check_for_requirement(
         });
         if let Some(admission) = &admission {
             event_value["observationEventSha256"] = admission["eventSha256"].clone();
+            if admission["observation"]["binding"]["reviewReceipt"] == true {
+                event_value["reviewReceipt"] = json!(true);
+            }
         }
         if let (Some(stdout), Some(stderr)) = (&capture.stdout_artifact, &capture.stderr_artifact) {
             event_value["stdout"] = stdout.clone();

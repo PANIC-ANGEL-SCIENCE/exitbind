@@ -146,6 +146,10 @@ impl RunSnapshot {
         &self.state
     }
 
+    pub(crate) fn events(&self) -> &[Value] {
+        &self.events
+    }
+
     /// An accepted Work read at its binding: the recorded acceptance with
     /// what changed since as a field, or `None` when nothing changed.
     pub(crate) fn accepted_at_binding(&self) -> Option<Value> {

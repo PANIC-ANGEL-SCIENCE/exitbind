@@ -93,9 +93,10 @@ fn validate_check_event_v4(event: &Value, line: usize) -> Result<(), String> {
     parsed
         .as_object_mut()
         .map(|object| object.remove("inputsSha256"));
-    parsed
-        .as_object_mut()
-        .map(|o| o.remove("observationEventSha256"));
+    if let Some(object) = parsed.as_object_mut() {
+        object.remove("observationEventSha256");
+        object.remove("reviewReceipt");
+    }
     let record: CheckObservationV4 = serde_json::from_value(parsed)
         .map_err(|_| format!("invalid run ledger line {line}: malformed check event"))?;
     let object = event
@@ -119,6 +120,7 @@ fn validate_check_event_v4(event: &Value, line: usize) -> Result<(), String> {
         "result",
         "durationMs",
         "observationEventSha256",
+        "reviewReceipt",
         "stdout",
         "stderr",
         "previousEventSha256",
@@ -130,6 +132,15 @@ fn validate_check_event_v4(event: &Value, line: usize) -> Result<(), String> {
         && (event["version"] != 8 || !is_sha(event["observationEventSha256"].as_str()))
     {
         return Err("check observation binding is invalid".into());
+    }
+    if let Some(receipt) = event.get("reviewReceipt") {
+        if receipt != true
+            || event["version"] != 8
+            || !is_sha(event["observationEventSha256"].as_str())
+            || event["acquisition"] != "observed"
+        {
+            return Err("check reviewer receipt selection is invalid".into());
+        }
     }
     if object.contains_key("configSha256")
         && !record

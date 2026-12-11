@@ -86,7 +86,7 @@ pub(crate) fn project(
         .ok_or("context projection has no goal")?;
     let subject = view.get("subject").cloned().unwrap_or(Value::Null);
     let obligations = obligations(view, status, next);
-    let evidence = evidence(work, view, status);
+    let evidence = evidence(work, view, status, next["role"] == "reviewer");
     let stale = stale_evidence(work, view);
     let loop_state = governor_projection(view);
     let mut next_action = next_surface(next);
@@ -254,7 +254,7 @@ fn obligations(view: &Value, status: &Value, next: &Value) -> Value {
     Value::Array(result)
 }
 
-fn evidence(work: &str, view: &Value, status: &Value) -> Value {
+fn evidence(work: &str, view: &Value, status: &Value, reviewer: bool) -> Value {
     let mut result = Vec::new();
     if let Some(targets) = status["checks"]["targets"].as_array() {
         for target in targets {
@@ -320,7 +320,7 @@ fn evidence(work: &str, view: &Value, status: &Value) -> Value {
                     "checkEventRef".into(),
                     event_ref(work, view, check_sha, "ledger_event"),
                 );
-                if let Some(log) = check_log_ref(work, view, check_sha) {
+                if let Some(log) = check_log_ref(work, view, check_sha, reviewer) {
                     item.insert("checkLogRef".into(), log);
                 }
             }
@@ -426,11 +426,12 @@ fn event_ref(work: &str, view: &Value, event_sha: &str, kind: &str) -> Value {
     reference
 }
 
-fn check_log_ref(work: &str, view: &Value, check_sha: &str) -> Option<Value> {
+fn check_log_ref(work: &str, view: &Value, check_sha: &str, reviewer: bool) -> Option<Value> {
     let event = view["events"].as_array()?.iter().find(|event| {
         event["action"] == "check" && event["eventSha256"].as_str() == Some(check_sha)
     })?;
-    if event["acquisition"] != "observed"
+    if (reviewer && event["reviewReceipt"] == true)
+        || event["acquisition"] != "observed"
         || event["stdout"].as_object().is_none()
         || event["stderr"].as_object().is_none()
     {

@@ -122,14 +122,14 @@ fn binding_shape(value: &Value) -> bool {
     ];
     let selected = object.contains_key("verificationPreparationSha256")
         && object.contains_key("verificationOperationId");
-    let expected = if selected { BASE.len() + 2 } else { BASE.len() };
+    let receipt = object.contains_key("reviewReceipt");
+    let expected = BASE.len() + 2 * usize::from(selected) + usize::from(receipt);
     object.len() == expected
         && BASE.iter().all(|field| object.contains_key(*field))
-        && (!selected
-            || object.contains_key("verificationPreparationSha256")
-                && object.contains_key("verificationOperationId"))
+        && (!receipt || value["reviewReceipt"] == true)
         && object.keys().all(|key| {
             BASE.contains(&key.as_str())
+                || (receipt && key == "reviewReceipt")
                 || (selected
                     && ["verificationPreparationSha256", "verificationOperationId"]
                         .contains(&key.as_str()))
@@ -319,6 +319,7 @@ pub(super) fn checked(state: &mut Value, event: &Value) -> Result<(), String> {
             || event["targetEventSha256"] != binding["targetEventSha256"]
             || event["requirementId"] != binding["requirementId"]
             || event["checkCommandSha256"] != binding["checkCommandSha256"]
+            || event["reviewReceipt"] != binding["reviewReceipt"]
             || event["producer"] != current["producer"]
         {
             return Err("check does not complete its exact current observation".into());

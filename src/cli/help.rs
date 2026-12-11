@@ -120,12 +120,12 @@ pub(super) fn scoped_help(command: &str, positional: &[String]) -> Option<String
             "work sensor-result WORK ASSIGNMENT --assessment VALUE --input-digest HEX"
         }
         ["work", "return"] => {
-            "work return WORK ASSIGNMENT --outcome OUTCOME [--reason TEXT] [--result-ref HELD_REFERENCE] [--current-binding BINDING] [--json]"
+            "work return WORK ASSIGNMENT --outcome OUTCOME [--reason TEXT] [--result-ref HELD_REFERENCE] [--current-binding BINDING] [--json] (send a new result on stdin; --result-ref resumes a pending Worker completion. --artifact belongs to work evidence; --artifact-file belongs to work fill)"
         }
         ["work", "disposition"] => {
             "work disposition WORK ASSIGNMENT --decision repair|defer|reject|supersede|environmental --reason TEXT [--repair-boundary TEXT --regression TEXT] [--successor-basis JSON] [--current-binding BINDING] (repair and supersede require both repair terms; environmental names the current failed observed checks and makes the same target's check pending again)"
         }
-        ["work", "check"] => "work check WORK [--timeout-ms MS] (1..86400000; default1800000)",
+        ["work", "check"] => "work check WORK [--timeout-ms MS] [--review-receipt] (1..86400000; default 1800000. With required review, --review-receipt selects the checker's entire stdout, up to 4096 bytes, as the receipt. Send diagnostics to stderr)",
         ["work", "recover-check"] => "work recover-check WORK [--apply --current-binding BINDING < APPROVED_JSON] [--json] (read-only preview or blocked unknown-termination diagnostic; configured Lead attests exact known-ended storage failure only; never reruns a check)",
         ["work", "report-lost-caller"] => "work report-lost-caller WORK [--apply --current-binding BINDING < APPROVED_JSON] [--json] (configured-Lead preview and explicit report of a lost observation caller; execution stays unknown and receives no check credit)",
         ["work", "recover-pre-return"] => "work recover-pre-return WORK [--apply --current-binding BINDING < APPROVED_JSON] [--json] (read-only preview or exact configured-Lead reconciliation of an unfinished pre-return; no check credit is granted)",
@@ -137,7 +137,7 @@ pub(super) fn scoped_help(command: &str, positional: &[String]) -> Option<String
         ["work", "file-serve"] => "work file-serve SESSION --config CONFIG (host-owned stdio MCP transport)",
         ["work", "file"] => "work file prepare WORK ASSIGNMENT | work file read|refresh|edit|inspect SESSION PATH (native workers receive a bound edit tool)",
         ["work", "validate"] => "work validate WORK --packet FILE [--json]",
-        ["work", "expand"] => "work expand WORK REFERENCE [--json]",
+        ["work", "expand"] => "work expand WORK REFERENCE [--json] (for a check receipt, use the exact command with --recipient from the current Reviewer detail through its authorized host)",
         ["work", "closeout"] => "work closeout WORK [--export | --output PATH | --receipt PATH] [--json] (read-only unless export is explicitly requested)",
         ["work", "challenge"] => "work challenge [prepare] WORK --question QUESTION [--probe-command COMMAND --probe-source PROJECT_FILE] [--json] | work challenge validate WORK < REPORT_JSON (read-only bounded preparation/current-identity validation; no agents or probes launched)",
         ["work", "detail"] => "work detail WORK [--view action] [--json] (action gives current decision metadata, bound commands, the guidance bodies and lessons delivered to the current recipient with read routes, and complete section routes; profile, rules and evidence stay behind those routes)",

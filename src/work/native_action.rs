@@ -257,6 +257,7 @@ pub(crate) fn execute(
     }
 
     let selected = crate::work::details::managed_required_assignment(loaded, work, current)?;
+    let review_receipts = selected["sections"]["evidence"].get("reviewReceipts");
     let recipient_sha256 = crate::work::details::managed_recipient_fingerprint(loaded, current)?;
     let required_delivery_proof = delivery::proof(loaded, work, current, &selected)?;
     let form = &selected["sections"]["currentAction"]["beforeEditing"];
@@ -300,6 +301,9 @@ pub(crate) fn execute(
             .iter()
             .map(|item| &item.reference)
             .collect::<Vec<_>>());
+    }
+    if review_receipts.is_some() {
+        result::require_review_receipts(&mut schema);
     }
     let schema_path = paths.schema.clone();
     ensure_schema(&schema_path, &schema.to_string())?;
@@ -452,7 +456,8 @@ pub(crate) fn execute(
             .final_result
             .as_ref()
             .ok_or_else(|| format!("native assignment has no typed {role} result"))?;
-        let outcome = validate_final_result(role, final_result)?;
+        let outcome =
+            result::validate_final_result_for_delivery(role, final_result, review_receipts)?;
         if let Some(evidence) = review_evidence.as_ref() {
             let expected = evidence
                 .iter()

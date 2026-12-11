@@ -82,6 +82,11 @@ const CONSUMERS: &[(&str, usize, Treats)] = &[
         Treats::Counts("copies the assessed status view's section, which already skips"),
     ),
     (
+        "src/run/review_receipt.rs",
+        1,
+        Treats::Counts("looks up the exact passing event selected by the assessment, which already skips environmental attestations"),
+    ),
+    (
         "src/run/mod.rs",
         1,
         Treats::Counts("copies the assessed status view, which already skips"),

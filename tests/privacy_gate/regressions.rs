@@ -342,31 +342,74 @@ fn privacy_oversized_history_blobs_retain_the_original_finding() {
 #[test]
 fn privacy_open_output_from_a_descendant_times_out_without_signalling_it() {
     use std::os::unix::fs::PermissionsExt;
+    use std::sync::mpsc;
+    use std::time::Instant;
+
     let root = super::temp("privacy-python-descendant");
     fs::write(root.join("example.py"), format!("{}\n", group("1"))).unwrap();
-    let marker = root.join("descendant-finished");
-    let escaped = marker.to_str().unwrap().replace('\'', "'\\''");
+    let escaped = root.to_str().unwrap().replace('\'', "'\\''");
     let parser = root.join("forking-parser");
+    // A complete reply would exempt the finding if accepted before EOF.
+    // The background shell inherits stdout and waits for an explicit release.
     fs::write(
         &parser,
-        format!("#!/bin/sh\n(sleep 0.2; printf done > '{escaped}') &\nexit 0\n"),
+        format!(
+            r#"#!/bin/sh
+cd '{escaped}' || exit 1
+while IFS= read -r line; do :; done
+printf 'OK\n1\n' || exit 1
+parent=$$
+(
+    deadline=$(( $(date +%s) + 15 ))
+    wait_briefly() {{ [ "$(date +%s)" -lt "$deadline" ] && sleep 0.05; }}
+    while kill -0 "$parent" 2>/dev/null; do wait_briefly || exit 1; done
+    : > descendant-started || exit 1
+    while [ ! -f release-descendant ]; do wait_briefly || exit 1; done
+    printf done > descendant-finished
+) &
+exit 0
+"#
+        ),
     )
     .unwrap();
     fs::set_permissions(&parser, fs::Permissions::from_mode(0o700)).unwrap();
     let options = python_context::Options {
         python: parser.into_os_string(),
-        child_timeout: Duration::from_millis(30),
         ..Default::default()
     };
-    assert!(flagged(
-        &scan_with_options(&root, options),
-        "candidate-file"
-    ));
-    let deadline = std::time::Instant::now() + Duration::from_secs(3);
-    while !marker.exists() && std::time::Instant::now() < deadline {
+    let wait_for_scan = options.child_timeout + Duration::from_secs(5);
+    let scan_root = root.to_path_buf();
+    let (send, receive) = mpsc::channel();
+    std::thread::spawn(move || {
+        let findings = scan_with_options(&scan_root, options);
+        let _ = send.send((
+            findings,
+            scan_root.join("descendant-started").exists(),
+            scan_root.join("descendant-finished").exists(),
+        ));
+    });
+    let observation = receive.recv_timeout(wait_for_scan);
+
+    // Release even on timeout so a scanner waiting for EOF can unwind.
+    fs::write(root.join("release-descendant"), b"").unwrap();
+    let marker = root.join("descendant-finished");
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while !fs::read(&marker).is_ok_and(|bytes| bytes == b"done") && Instant::now() < deadline {
         std::thread::sleep(Duration::from_millis(20));
     }
-    assert_eq!(fs::read(marker).unwrap(), b"done");
+
+    let (findings, started, finished) =
+        observation.expect("privacy scan must return while the descendant holds stdout open");
+    assert!(
+        started,
+        "descendant did not outlive the parser before scan returned"
+    );
+    assert!(!finished, "descendant completed before release");
+    assert!(flagged(&findings, "candidate-file"));
+    assert_eq!(
+        fs::read(marker).expect("descendant must survive release"),
+        b"done"
+    );
 }
 
 #[cfg(unix)]

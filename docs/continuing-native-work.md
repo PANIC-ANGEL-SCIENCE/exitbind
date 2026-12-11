@@ -119,6 +119,38 @@ blocked choices. Placeholders are explicit Lead inputs. Forms include `--current
 changed goal or ledger also refuses an old form even if its assignment ID is unchanged.
 Legacy calls retain their existing assignment fence.
 
+## Read a selected check receipt before approving
+
+For required review, the Lead can select the frozen checker's standard output
+as the receipt with `work check WORK --review-receipt`. Use this option when
+the checker emits a dedicated receipt of 1 to 4096 bytes. Keep diagnostic output
+on standard error. The receipt is tied to the locally observed execution.
+The current evidence view distinguishes a returned Worker artifact from a
+pending, unknown, failed or passing check.
+
+In current Work detail, `sections.evidence.reviewReceipts` lists the expected
+length, digest, execution and recipient binding for each selected check and
+its exact read-only `open.command`. Use the reviewer's existing authorized
+host to run that command at the runner. The host authenticates the assigned
+recipient and brokers the emitted read and verdict forms. A reviewer in a
+separate environment needs no runner state directory, credentials, transcript
+or general command access. The CLI's recipient argument identifies the
+expected recipient for that host call. It is not authentication.
+
+Decode `contentHex` back to the original bytes and independently compare their
+length and SHA-256 with the expected values from the assignment. Confirm the
+execution and check event match before deciding. For an approval, include the
+expected receipt fields and the computed `possessionSha256` described in
+`returnInput` in the JSON passed to the bound `work return` form on stdin.
+Exitbind rechecks the current subject, reviewer, binding and original
+receipt before recording the verdict. An approval remains separate from the
+Lead's acceptance. Use the ordinary diagnostic outcomes for missing or
+unusable evidence. If the current assignment offers `actionForms.productManaged`
+for Codex, its scoped native packet includes the verified original bytes for
+the reviewer's independent check and the native result schema includes the
+receipt proofs. Other hosts use the explicit read and return forms. Older
+reviews and ordinary checks keep their existing paths.
+
 ## What a native assignment receives
 
 Before a provider starts, Exitbind delivers the current configured role,

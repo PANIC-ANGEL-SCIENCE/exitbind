@@ -966,6 +966,13 @@ fn forms(
         ));
     }
     result["choices"] = json!(choices);
+    if next["receiptBackedReview"] == true {
+        result["receiptBackedReview"] = json!({
+            "delivery": "host",
+            "evidence": "sections.evidence.reviewReceipts",
+            "return": "work return (JSON on stdin for approval)",
+        });
+    }
     if next["action"] == "spawn"
         && matches!(next["role"].as_str(), Some("worker" | "reviewer"))
         && next["agent"]

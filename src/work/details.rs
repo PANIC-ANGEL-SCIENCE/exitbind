@@ -409,7 +409,14 @@ fn evidence(
             detail["artifact"] =
                 verified(loaded, &event["artifact"], "assignment evidence", readable)?;
         }
-        for stream in ["stdout", "stderr"] {
+        // Receipt-backed reviewer hosts open only the dedicated receipt route.
+        // Historical owner inspection and ordinary check logs keep their paths.
+        let streams: &[_] = if next["role"] == "reviewer" && event["reviewReceipt"] == true {
+            &[]
+        } else {
+            &["stdout", "stderr"]
+        };
+        for &stream in streams {
             if event[stream].is_object() {
                 detail[stream] = verified(loaded, &event[stream], "check evidence", readable)?;
             }
@@ -515,6 +522,17 @@ pub(crate) fn managed_required_assignment(
     current: &Value,
 ) -> Result<Value, String> {
     let mut selected = required_assignment(loaded, work, current)?;
+    if current["receiptBackedReview"] == true {
+        let reviewer = current["agent"]
+            .as_str()
+            .ok_or("native reviewer unavailable")?;
+        super::review_receipt::attach_originals(
+            loaded,
+            work,
+            reviewer,
+            &mut selected["sections"]["evidence"]["reviewReceipts"],
+        )?;
+    }
     if let Some(delivery) = crate::project::continuation::runtime::delivery(loaded, work)? {
         selected["sections"]["projectContinuation"] = delivery;
     }
@@ -523,6 +541,10 @@ pub(crate) fn managed_required_assignment(
 }
 
 fn native_sections(mut sections: Value, forms: &Value, binding: &Value) -> Value {
+    if let Some(evidence) = sections["evidence"].as_object_mut() {
+        // Display metadata was absent from saved native delivery fingerprints.
+        evidence.remove("deliveryStatus");
+    }
     if let Some(tasks) = sections["tasks"].as_object_mut() {
         tasks.remove("systemText");
     }

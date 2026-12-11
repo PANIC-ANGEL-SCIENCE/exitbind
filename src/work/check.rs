@@ -7,6 +7,7 @@ pub(crate) fn check_with_timeout(
     loaded: &Loaded,
     work: &str,
     timeout_ms: Option<&str>,
+    review_receipt: bool,
 ) -> Result<Value, String> {
     crate::run::check_observation::timeout(timeout_ms)?;
     let ledger = resolve(loaded, work)?;
@@ -48,12 +49,13 @@ pub(crate) fn check_with_timeout(
     }
     let pending = retry_check_target(&snapshot)?;
     let observed = if let Some(pending) = pending {
-        run::observe_check_for_requirement(
+        run::observe_check_with_receipt(
             loaded,
             &ledger,
             &pending.target_event_sha256,
             pending.requirement_id.as_deref(),
             timeout_ms,
+            review_receipt,
         )?
     } else {
         crate::run::check_observation::committed_replay(loaded, &ledger, timeout_ms)?.ok_or_else(|| {
@@ -61,6 +63,12 @@ pub(crate) fn check_with_timeout(
             format!("no current worker check is pending; inspect {detail} for a pending observation decision")
         })?
     };
+    if review_receipt
+        && observed["event"]["action"] == "check"
+        && observed["event"]["reviewReceipt"] != true
+    {
+        return Err("this saved check did not select a reviewer receipt".into());
+    }
     finish(loaded, work, &ledger, observed)
 }
 

@@ -114,14 +114,22 @@ pub(super) fn inspect(loaded: &Loaded, work: &str, current: &Value) -> Result<Va
     // an observation envelope and their existing replay gates remain
     // authoritative. This diagnosis never grants recovery rights.
     let validation = if result_state == "provisional" {
+        let selected = (current["receiptBackedReview"] == true)
+            .then(|| crate::work::details::managed_required_assignment(loaded, work, current))
+            .transpose()?;
+        let receipts = selected
+            .as_ref()
+            .and_then(|value| value["sections"]["evidence"].get("reviewReceipts"));
         match result_bytes
             .as_ref()
             .and_then(|bytes| serde_json::from_slice::<Value>(bytes).ok())
         {
-            Some(value) => match result::validate_final_result(role, &value) {
-                Ok(_) => json!({"state": "valid", "reason": null}),
-                Err(reason) => json!({"state": "invalid", "reason": reason}),
-            },
+            Some(value) => {
+                match result::validate_final_result_for_delivery(role, &value, receipts) {
+                    Ok(_) => json!({"state": "valid", "reason": null}),
+                    Err(reason) => json!({"state": "invalid", "reason": reason}),
+                }
+            }
             None => json!({
                 "state": "unavailable",
                 "reason": "retained result integrity could not be verified",

@@ -253,6 +253,110 @@ fn configured_product_managed_form_executes_and_stale_binding_refuses_before_pro
 }
 
 #[test]
+fn managed_reviewer_proves_the_selected_original_from_its_native_packet() {
+    let fixture = Fixture::new("native-review-check-receipt");
+    let config_path = fixture.root.join("exitbind.json");
+    let mut config: Value = serde_json::from_slice(&fs::read(&config_path).unwrap()).unwrap();
+    config["agents"]["reviewer"]["runtime"]["host"] = json!("codex");
+    fs::write(&config_path, serde_json::to_vec_pretty(&config).unwrap()).unwrap();
+    let begun = fixture.value(
+        &[
+            "work",
+            "begin",
+            "change",
+            "--goal",
+            "Review the selected checker receipt",
+            "--check-command",
+            "printf 'review\\000\\377\\n'; printf 'private \\144iagnostic' >&2",
+            "--review-policy",
+            "required",
+        ],
+        b"",
+    );
+    let work = begun["work"].as_str().unwrap();
+    fixture.value(
+        &[
+            "work",
+            "return",
+            work,
+            begun["next"]["assignment"].as_str().unwrap(),
+            "--outcome",
+            "scoped",
+        ],
+        b"scope",
+    );
+    let worker = fixture.value(&["work", "next", work, "--full"], b"");
+    fixture.value(
+        &[
+            "work",
+            "return",
+            work,
+            worker["next"]["assignment"].as_str().unwrap(),
+            "--outcome",
+            "completed",
+        ],
+        b"completed worker evidence",
+    );
+    fixture.value(&["work", "check", work, "--review-receipt"], b"");
+    let detail = fixture.value(&["work", "detail", work, "--json"], b"");
+    let native = &detail["actionForms"]["productManaged"];
+    assert_eq!(native["host"], "codex");
+    let receipt = &detail["sections"]["evidence"]["reviewReceipts"]["receipts"][0];
+    assert!(receipt["open"]["command"].is_array());
+    assert!(receipt.get("contentHex").is_none());
+    let executable = fixture.captures.join("fake-reviewer");
+    fs::write(
+        &executable,
+        r#"#!/usr/bin/env python3
+import hashlib
+import json
+import sys
+
+prompt = sys.stdin.read()
+packet_text = prompt.split('CURRENT READABLE ASSIGNMENT, EVIDENCE AND TASKS ', 1)[1].splitlines()[1]
+packet = json.loads(packet_text)
+entry, = packet['evidence']['reviewReceipts']['receipts']
+assert 'open' not in entry and 'private diagnostic' not in prompt
+assert 'No paging, hex decoding, checksum or JSON-join code is needed.' not in prompt
+assert 'possessionSha256' in prompt
+original = bytes.fromhex(entry['contentHex'])
+assert original == b'review\x00\xff\n'
+proof = entry['expected']
+assert proof['binding'] == packet['currentAction']['binding']
+assert proof['bytes'] == len(original)
+assert proof['sha256'] == hashlib.sha256(original).hexdigest()
+prefix = 'exitbind-review-receipt-v1\n{}\n{}\n'.format(proof['binding'], proof['executionSha256'])
+proof['possessionSha256'] = hashlib.sha256(prefix.encode() + original).hexdigest()
+with open(sys.argv[sys.argv.index('--output-schema') + 1]) as stream:
+    schema = json.load(stream)
+assert 'reviewReceipts' in schema['required']
+assert schema['properties']['reviewReceipts']['items']['additionalProperties'] is False
+references = schema['properties']['evidenceReferences']['items']['enum']
+result = {'outcome': 'approved', 'summary': 'Verified original bytes and execution',
+          'reason': '', 'evidenceReferences': references, 'reviewReceipts': [proof]}
+print(json.dumps({'type': 'thread.started', 'thread_id': 'receipt-reviewer'}))
+print(json.dumps({'type': 'item.completed', 'item': {'type': 'agent_message', 'text': json.dumps(result)}}))
+print(json.dumps({'type': 'turn.completed', 'status': 'completed',
+                  'usage': {'input_tokens': 1, 'cached_input_tokens': 0, 'output_tokens': 1}}))
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+    let argv = native["command"]["argv"].as_array().unwrap();
+    let output = support::git_topology::command(argv[0].as_str().unwrap())
+        .current_dir(&fixture.root)
+        .args(argv[1..].iter().map(|arg| arg.as_str().unwrap()))
+        .arg("--codex-bin")
+        .arg(executable)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", text(&output));
+    let reviewed: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reviewed["outcome"], "approved");
+    assert_eq!(reviewed["next"]["role"], "lead");
+}
+
+#[test]
 fn native_context_carries_current_rules_and_role_memory_across_works() {
     let fixture = Fixture::new("agent-context-delivery");
     fixture.accept("old.md", "old accepted rule\n", "memory/old.jsonl");

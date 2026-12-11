@@ -9,6 +9,7 @@ mod check;
 pub(crate) mod check_recovery;
 pub(crate) mod check_replacement;
 pub(crate) mod lost_observation;
+pub(crate) mod review_receipt;
 #[cfg(test)]
 pub(crate) use begin::begin;
 pub(crate) use begin::{begin_with_pre_return, BasisOrigin, BeginOptions};
@@ -571,6 +572,11 @@ fn next_from_base(
         "progress": progress,
         "warnings": warnings
     });
+    if role == "reviewer"
+        && !run::review_receipt::selections(snapshot.state(), snapshot.events())?.is_empty()
+    {
+        result["receiptBackedReview"] = json!(true);
+    }
     if let Some(stale_check) = stale_check {
         result["staleEndedCheck"] = json!({
             "status": if stale_check { "passed" } else { "failed" },

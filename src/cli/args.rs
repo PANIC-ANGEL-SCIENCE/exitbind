@@ -12,6 +12,7 @@ pub struct Arguments {
 const VALUE_OPTIONS: &[&str] = &[
     "agent",
     "role",
+    "recipient",
     "artifact",
     "artifact-root",
     "artifact-file",
@@ -172,6 +173,7 @@ const BOOLEAN_OPTIONS: &[&str] = &[
     "direct",
     "refresh-skills",
     "require-harness-receipt",
+    "review-receipt",
     "session-closed",
     "standalone",
     "work-only",

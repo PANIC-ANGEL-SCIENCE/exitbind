@@ -237,6 +237,7 @@ pub(super) fn reject_unknown(
                     "result",
                     "durationMs",
                     "observationEventSha256",
+                    "reviewReceipt",
                     "stdout",
                     "stderr",
                     "previousEventSha256",
