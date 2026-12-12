@@ -150,6 +150,21 @@ fn current_product_decisions_and_companion_checks_reach_the_assigned_worker() {
     )
     .unwrap();
     let focus = commit(&root, &["src", "tests"], "Guard delayed scan focus");
+    // The selected comparison contains public-to-this-recipient B plus
+    // private-only tip C. C itself cannot be a recipient revision clue.
+    fs::write(root.join("local-only/request.md"), "PRIVATE_TIP_SENTINEL").unwrap();
+    let private_tip = commit(
+        &root,
+        &["local-only"],
+        "Private-only tip after a scoped fix",
+    );
+    git(&root, &["checkout", "-q", "--detach", &base]);
+    fs::write(root.join("local-only/request.md"), "PRIVATE_BASE_SENTINEL").unwrap();
+    let private_base = commit(
+        &root,
+        &["local-only"],
+        "Private-only base beside the scoped edit",
+    );
     git(&root, &["checkout", "-q", "--detach", &base]);
     fs::write(
         root.join("local-only/request.md"),
@@ -168,7 +183,7 @@ fn current_product_decisions_and_companion_checks_reach_the_assigned_worker() {
             "--root",
             ".",
             "--observe",
-            "docs,src,tests",
+            "docs,src,tests,local-only",
             "--write",
             "src",
             "--commands",
@@ -188,16 +203,17 @@ fn current_product_decisions_and_companion_checks_reach_the_assigned_worker() {
         serde_json::from_slice(&fs::read(root.join("exitbind.json")).unwrap()).unwrap();
     config["project"]["productContext"] = json!({"sourcePath":REGISTRY});
     config["agents"]["lead"]["observe"] = json!(["docs", "src", "tests"]);
+    config["agents"]["worker"]["observe"] = json!(["docs", "src", "tests"]);
     write_json(&root, "exitbind.json", &config);
     let mut registry = json!({"version":1,"topics":[{
         "id":"activity","keywords":["activity history","scan focus","최근 입력","최근 입력에서","UX","HTTP"],"decisions":[
-            decision("UX-49","accepted","Use fifteen rows.","docs/request.md",&base),
+            decision("UX-49","accepted","Use fifteen rows.","docs/request.md",&private_tip),
             decision("focus","accepted","Keep live scan focus.","docs/independent.md",&base),
             decision("idea","proposed","Try ten rows.","docs/request.md",&base),
             decision("old","superseded","Use an open-ended table.","docs/request.md",&base),
             decision("private","accepted","PRIVATE_PRODUCT_CONTEXT_SENTINEL","local-only/request.md",&base)
         ],
-        "companions":[{"base":base,"head":opener},{"base":base,"head":focus},{"base":base,"head":private}]
+        "companions":[{"base":private_base,"head":opener},{"base":base,"head":private_tip},{"base":base,"head":private}]
     }]});
     registry["topics"][0]["decisions"][0]["source"]["line"] = json!(1201);
     write_json(&root, REGISTRY, &registry);
@@ -286,19 +302,32 @@ fn current_product_decisions_and_companion_checks_reach_the_assigned_worker() {
     assert_eq!(topic["decisions"][3]["state"], "superseded");
     assert!(topic["decisions"][0]["source"]["blob"].is_string());
     assert_eq!(topic["decisions"][0]["source"]["line"], 1201);
+    assert_eq!(topic["decisions"][0]["source"]["commit"], base);
     let clues = &topic["sourceClues"];
     assert_eq!(clues["overlap"], json!(["src/activity.js"]));
     assert_eq!(clues["coverage"], "partial");
     assert_eq!(clues["companions"][0]["paths"][0], "src/activity.js");
+    assert!(clues["companions"][0].get("base").is_none());
+    assert_eq!(
+        clues["companions"][0]["pathReferences"][0]["before"]["commit"],
+        base
+    );
+    assert!(!product.to_string().contains(&private_base));
     assert_eq!(
         clues["focusedChecks"]["paths"],
         json!(["tests/window.test.js"])
     );
     assert_eq!(clues["companions"].as_array().unwrap().len(), 2);
+    let comp = &clues["companions"][1];
+    assert!(comp.get("head").is_none(), "{comp}");
     assert_eq!(
-        clues["companions"][1]["focusedChecks"],
-        json!({"commit":focus,"paths":["tests/delayed.test.js"]})
+        comp["focusedChecks"]["paths"],
+        json!(["tests/delayed.test.js"])
     );
+    assert_eq!(comp["focusedChecks"]["commit"], focus);
+    assert_eq!(comp["focusedChecks"]["references"][0]["commit"], focus);
+    assert_eq!(comp["pathReferences"][0]["after"]["commit"], focus);
+    assert!(!product.to_string().contains(&private_tip));
     assert!(!product.to_string().contains("PRIVATE_"));
     assert!(!product.to_string().contains(&private));
 
@@ -357,6 +386,11 @@ fn current_product_decisions_and_companion_checks_reach_the_assigned_worker() {
     assert_eq!(missing["state"], "source_unavailable");
     assert!(missing.get("change").is_none());
 
+    // The ordinary Work Lead can observe the synthetic private file;
+    // the assigned Worker must receive the narrower path-proven result.
+    let mut wide_lead = config;
+    wide_lead["agents"]["lead"]["observe"] = json!(["docs", "src", "tests", "local-only"]);
+    write_json(&root, "exitbind.json", &wide_lead);
     let started = cli(
         &root,
         &[
@@ -373,7 +407,9 @@ fn current_product_decisions_and_companion_checks_reach_the_assigned_worker() {
             "--detail",
         ],
     );
-    assert_eq!(started["recipientContext"]["productContext"], *product);
+    assert!(started["recipientContext"]["productContext"]
+        .to_string()
+        .contains("PRIVATE_PRODUCT_CONTEXT_SENTINEL"));
     let work = started["work"].as_str().unwrap();
     let scope = started["actionForms"]["choices"]
         .as_array()
@@ -399,6 +435,9 @@ fn current_product_decisions_and_companion_checks_reach_the_assigned_worker() {
         &argv,
         Some("Preserve the current focus and saved history."),
     );
+    assert!(!assigned.to_string().contains(&private_tip));
+    assert!(!assigned.to_string().contains(&private_base));
+    assert!(!assigned.to_string().contains("PRIVATE_"));
     assert_eq!(assigned["work"], work, "{assigned}");
     assert_eq!(assigned["effect"], "recorded", "{assigned}");
     assert_eq!(assigned["next"]["action"], "spawn", "{assigned}");
@@ -474,6 +513,19 @@ fn current_product_decisions_and_companion_checks_reach_the_assigned_worker() {
     );
     assert!(!current.to_string().contains("Try ten rows."));
     assert!(!current.to_string().contains("Use fifteen rows."));
+    assert!(!current.to_string().contains(&private_tip));
+    assert!(!current.to_string().contains(&private_base));
+    assert!(!current.to_string().contains("PRIVATE_TIP_SENTINEL"));
+    assert_eq!(
+        current["topics"][0]["sourceClues"]["companions"][1]["focusedChecks"]["references"][0]
+            ["commit"],
+        focus
+    );
+    assert!(!detail.to_string().contains(&private_tip));
+    assert!(!detail.to_string().contains(&private_base));
+    assert!(!detail.to_string().contains("PRIVATE_"));
+    assert_eq!(detail["recipient"]["role"], "worker");
+    assert_eq!(detail["recipient"]["assignment"], expected);
     assert_eq!(
         original["contextIdentity"]["evidenceContentSha256"],
         detail["contextIdentity"]["evidenceContentSha256"]

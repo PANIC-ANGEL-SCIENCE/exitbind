@@ -373,6 +373,7 @@ impl<'a> Git<'a> {
                 "--format=%H",
                 "--no-decorate",
                 "--no-notes",
+                "--no-show-signature",
                 head,
                 "--",
                 &literal(file),
@@ -381,6 +382,13 @@ impl<'a> Git<'a> {
         )?;
         let revision = revision.trim_end_matches('\n');
         exact_oid(revision).then(|| revision.to_owned())
+    }
+
+    fn path_anchor(&self, head: &str, file: &str) -> Option<Value> {
+        let oid = self.blob_id(head, file)?;
+        let revision = self.path_revision(head, file)?;
+        let proven = self.blob_id(&revision, file)?;
+        (oid == proven).then(|| json!({"path":file,"commit":revision,"blob":oid}))
     }
 
     fn hunk(&self, companion: &Companion, file: &str) -> Option<String> {
@@ -445,23 +453,21 @@ fn topic_view(topic: &Topic, scope: &Scope<'_>, git: Option<&Git<'_>>) -> Value 
             if !scope.permits(&source.path) {
                 return None;
             }
-            let blob = git
+            let anchor = git
                 .filter(|git| git.commit(&source.commit))
-                .and_then(|git| git.blob_id(&source.commit, &source.path));
-            Some(match blob {
-                Some(oid) => {
+                .and_then(|git| git.path_anchor(&source.commit, &source.path));
+            Some(match anchor {
+                Some(anchor) => {
                     let mut value = json!(decision);
-                    value["source"] = json!({"file":source.path,"commit":source.commit,"blob":oid});
+                    value["source"] =
+                        json!({"file":source.path,"commit":anchor["commit"],"blob":anchor["blob"]});
                     if let Some(line) = source.line {
                         value["source"]["line"] = json!(line);
                     }
                     value
                 }
-                None if exact_oid(&source.commit) => {
-                    json!({"id":decision.id,"state":"source_unavailable",
-                           "source":{"file":source.path,"commit":source.commit}})
-                }
-                None => json!({"id":decision.id,"state":"source_unavailable"}),
+                None => json!({"id":decision.id,"state":"source_unavailable",
+                               "source":{"file":source.path}}),
             })
         })
         .collect::<Vec<_>>();
@@ -576,9 +582,50 @@ fn source_clues(
                 .take(4)
                 .map(|(_, _, name)| name)
                 .collect::<Vec<_>>();
-            json!({"state":"current","base":companion.base,"head":companion.head,"paths":paths,
-            "focusedChecks":{"commit":companion.head,"paths":changed_checks.into_iter()
-                .take(CHECK_FILES).map(|(_, name)| name).collect::<Vec<_>>()}})
+            let checked: Vec<_> = changed_checks
+                .into_iter()
+                .take(CHECK_FILES)
+                .filter_map(|(_, name)| {
+                    let anchor = git.path_anchor(&companion.head, name);
+                    partial |= anchor.is_none();
+                    anchor
+                })
+                .collect();
+            // A visible diff across A..C does not authorize disclosing C.
+            // A nominal endpoint is only a path-supported clue if an included
+            // permitted path was actually changed at that endpoint.
+            let supported = |rev: &str| {
+                paths
+                    .iter()
+                    .any(|path| git.path_revision(rev, path).as_deref() == Some(rev))
+            };
+            let base_supported = supported(&companion.base);
+            let head_supported = supported(&companion.head)
+                || checked
+                    .iter()
+                    .any(|reference| reference["commit"] == companion.head);
+            let mut details = json!({"state":"current","paths":paths,
+                "focusedChecks":check_projection(checked)});
+            if base_supported {
+                details["base"] = json!(companion.base);
+            }
+            if head_supported {
+                details["head"] = json!(companion.head);
+            }
+            if !base_supported || !head_supported {
+                partial = true;
+                let refs = paths
+                    .iter()
+                    .take(1)
+                    .map(|path| {
+                        json!({"path":path,
+                        "before":git.path_anchor(&companion.base, path),
+                        "after":git.path_anchor(&companion.head, path)})
+                    })
+                    .collect::<Vec<_>>();
+                details["pathReferences"] = json!(refs);
+            }
+            details
         })
         .collect::<Vec<_>>();
     let checks = focused_checks(git, scope, keywords);
@@ -626,20 +673,18 @@ fn focused_checks(git: &Git<'_>, scope: &Scope<'_>, keywords: &BTreeSet<String>)
     let references = paths
         .into_iter()
         .take(CHECK_FILES)
-        .filter_map(|(_, file, oid)| {
-            // A global HEAD may identify an unrelated private-only commit. Name
-            // the path's safe introducing revision, and verify its exact blob.
-            let revision = git.path_revision(head, file)?;
-            let actual = git.blob_id(&revision, file)?;
-            (actual == oid).then(|| json!({"path":file,"commit":revision,"blob":oid}))
-        })
-        .collect::<Vec<_>>();
+        .filter_map(|(_, file, _)| git.path_anchor(head, file))
+        .collect();
+    check_projection(references)
+}
+
+fn check_projection(references: Vec<Value>) -> Value {
     let Some(first) = references.first() else {
-        return json!({"state":"empty"});
+        return json!({"state":"empty","paths":[]});
     };
     let anchor = references
         .iter()
-        .all(|r| r["commit"] == first["commit"])
+        .all(|reference| reference["commit"] == first["commit"])
         .then(|| first["commit"].clone());
     let mut value = json!({"state":"candidates",
         "paths":references.iter().map(|reference| reference["path"].clone()).collect::<Vec<_>>(),

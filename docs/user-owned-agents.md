@@ -100,13 +100,16 @@ requirements. The optional source line is an owner-maintained navigation hint,
 not a verified excerpt or a second approval.
 
 Commit references identify exact regular repository files, including documents
-too large to load as a whole. The view drops out-of-scope entries, reports
+too large to load as a whole. Decision sources show a path-proven revision
+of the same blob rather than exposing an unrelated nominal commit. The view drops out-of-scope entries, reports
 unusable in-scope sources, and finds shared paths from metadata before reading
 a bounded set of changed hunks. A `partial` result means some changes could
 not be inspected within limits; check the scoped comparison and focused tests
-at the listed revisions. A shared path is not necessarily a conflict. A test
-path is a candidate, not a command or a passed result. A discovered check
-names a revision of the permitted path, not an unrelated private HEAD. Unauthorized reads,
+at the listed revisions. Comparisons omit nominal endpoints that are not
+established by an allowed changed path and show permitted path references
+when available. A shared path is not necessarily a conflict. A test path is
+a candidate, not a command or a passed result; it names a revision of that
+permitted path, not an unrelated private HEAD. Unauthorized reads,
 implicit fetching and automatic merge are not part of this feature.
 
 For a Lead preparing a task, read
