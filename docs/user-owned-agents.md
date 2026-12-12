@@ -101,7 +101,9 @@ not a verified excerpt or a second approval.
 
 Commit references identify exact regular repository files, including documents
 too large to load as a whole. Decision sources show a path-proven revision
-of the same blob rather than exposing an unrelated nominal commit. The view drops out-of-scope entries, reports
+of the same blob rather than exposing an unrelated nominal commit. A shallow
+or otherwise unprovable local history leaves revision clues unavailable;
+Exitbind does not fetch missing ancestry. The view drops out-of-scope entries, reports
 unusable in-scope sources, and finds shared paths from metadata before reading
 a bounded set of changed hunks. A `partial` result means some changes could
 not be inspected within limits; check the scoped comparison and focused tests

@@ -536,4 +536,143 @@ fn current_product_decisions_and_companion_checks_reach_the_assigned_worker() {
         unavailable["recipientContext"]["productContext"]["state"],
         "unavailable"
     );
+
+    // Create a real depth-one local clone, not a mocked history response.
+    // C already contains the allowed decision blob, but no parent is present
+    // to prove when those bytes were introduced. C itself is private-only.
+    git(
+        &root,
+        &["update-ref", "refs/heads/fixture-shallow-tip", &private_tip],
+    );
+    let temp = support::temp("shallow product context");
+    let clone = temp.join("checkout");
+    let url = format!("file://{}", root.display());
+    let output = support::git_topology::command("git")
+        .args([
+            "clone",
+            "--quiet",
+            "--depth",
+            "1",
+            "--branch",
+            "fixture-shallow-tip",
+            &url,
+        ])
+        .arg(&clone)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(
+        git(&clone, &["rev-parse", "--is-shallow-repository"]),
+        "true"
+    );
+    assert_eq!(git(&clone, &["rev-parse", "HEAD"]), private_tip);
+    let nominal_blob = git(
+        &clone,
+        &["rev-parse", &format!("{private_tip}:docs/request.md")],
+    );
+    assert_ne!(nominal_blob, "");
+    assert_eq!(git(&clone, &["cat-file", "-t", &nominal_blob]), "blob");
+    cli(
+        &clone,
+        &[
+            "setup",
+            "--mode",
+            "portable",
+            "--root",
+            ".",
+            "--observe",
+            "docs/**,src/**,tests/**",
+            "--write",
+            "src",
+            "--commands",
+            "git diff --check",
+            "--goal",
+            GOAL,
+            "--check-command",
+            "git diff --check",
+            "--review-policy",
+            "required",
+            "--skip-skills",
+            "--apply",
+            "--json",
+        ],
+    );
+    let mut cfg: Value =
+        serde_json::from_slice(&fs::read(clone.join("exitbind.json")).unwrap()).unwrap();
+    cfg["project"]["productContext"] = json!({"sourcePath":REGISTRY});
+    cfg["agents"]["lead"]["observe"] = json!(["docs/**", "src/**", "tests/**"]);
+    write_json(&clone, "exitbind.json", &cfg);
+    let mut shallow_registry = json!({"version":1,"topics":[{
+        "id":"activity","keywords":["activity history"],"decisions":[
+            decision("UX-49","accepted","Show the wide activity window.","docs/request.md",&private_tip)],
+        "companions":[{"base":focus,"head":private_tip}]}]});
+    write_json(&clone, REGISTRY, &shallow_registry);
+    let assert_shallow = |packet: &Value, context: &Value| {
+        assert_eq!(
+            context["topics"][0]["decisions"][0]["state"], "source_unavailable",
+            "{packet}"
+        );
+        assert_eq!(
+            context["topics"][0]["sourceClues"]["state"], "unavailable",
+            "{packet}"
+        );
+        assert!(!packet.to_string().contains(&private_tip));
+        assert!(!packet.to_string().contains("PRIVATE_TIP_SENTINEL"));
+    };
+    let lead = cli(&clone, &["project", "context", "--task", GOAL, "--json"]);
+    assert_shallow(&lead, &lead["productContext"]);
+    let start = cli(
+        &clone,
+        &[
+            "work",
+            "begin",
+            "change",
+            "--goal",
+            GOAL,
+            "--check-command",
+            "git diff --check",
+            "--review-policy",
+            "required",
+            "--standalone",
+            "--detail",
+        ],
+    );
+    let work = start["work"].as_str().unwrap();
+    let scope = start["actionForms"]["choices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|choice| choice["label"] == "scoped")
+        .unwrap();
+    let args = scope["command"]["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .skip(1)
+        .map(|arg| {
+            match arg.as_str().unwrap() {
+                "<REASON>" => "Scope the shallow fixture.",
+                value => value,
+            }
+            .to_owned()
+        })
+        .collect::<Vec<_>>();
+    let issued = call(&clone, &args, Some("Preserve current activity behavior."));
+    let assignment = issued["next"]["assignment"].as_str().unwrap();
+    let full = cli(&clone, &["work", "detail", work, "--json"]);
+    assert_eq!(full["recipient"]["assignment"], assignment);
+    assert_eq!(full["recipient"]["role"], "worker");
+    assert_shallow(&full, &full["recipientContext"]["productContext"]);
+    shallow_registry["topics"][0]["decisions"][0]["change"] = json!("Show 12 wide rows.");
+    write_json(&clone, REGISTRY, &shallow_registry);
+    let resumed = cli(&clone, &["work", "resume", "--json"]);
+    assert_eq!(resumed["work"], work);
+    assert_eq!(resumed["next"]["assignment"], assignment);
+    let detail = cli(&clone, &["work", "detail", work, "--json"]);
+    assert_eq!(detail["recipient"]["assignment"], assignment);
+    assert_shallow(&detail, &detail["recipientContext"]["productContext"]);
+    assert_eq!(
+        git(&clone, &["rev-parse", "--is-shallow-repository"]),
+        "true"
+    );
 }

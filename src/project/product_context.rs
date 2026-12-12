@@ -301,7 +301,19 @@ impl<'a> Git<'a> {
             bounded: Cell::new(false),
         };
         let top = git.read(&["rev-parse", "--show-toplevel"], 4096)?;
-        (root.to_str()? == top.strip_suffix('\n')?).then_some(git)
+        if root.to_str()? != top.strip_suffix('\n')? {
+            return None;
+        }
+        // Git history simplifies an unavailable parent into an apparent root,
+        // which does not prove that that commit changed this permitted path.
+        if git.read(&["rev-parse", "--is-shallow-repository"], 16)? != "false\n" {
+            return None;
+        }
+        let grafts = git.read(&["rev-parse", "--git-path", "info/grafts"], 4096)?;
+        match std::fs::symlink_metadata(root.join(grafts.strip_suffix('\n')?)) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(git),
+            _ => None,
+        }
     }
 
     fn read(&self, args: &[&str], limit: u64) -> Option<String> {
@@ -482,7 +494,7 @@ fn topic_view(topic: &Topic, scope: &Scope<'_>, git: Option<&Git<'_>>) -> Value 
         .flat_map(|keyword| terms(keyword))
         .collect();
     let clues = git.map_or_else(
-        || json!({"state":"unavailable"}),
+        || json!({"state":"unavailable","reason":"local history cannot establish path revisions"}),
         |git| source_clues(git, scope, &topic.companions, &keywords),
     );
     json!({"id":topic.id,"decisions":decisions,"sourceClues":clues})

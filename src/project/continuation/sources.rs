@@ -184,6 +184,8 @@ pub(in crate::project) fn git(
         "GIT_INDEX_FILE",
         "GIT_OBJECT_DIRECTORY",
         "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_SHALLOW_FILE",
+        "GIT_GRAFT_FILE",
         "GIT_NAMESPACE",
         "GIT_CONFIG_COUNT",
         "GIT_CONFIG_PARAMETERS",
