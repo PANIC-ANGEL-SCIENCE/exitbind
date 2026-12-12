@@ -86,6 +86,9 @@ pub(in crate::work) fn read(loaded: &Loaded, next: &Value) -> Result<Value, Stri
     if let Some(architecture) = crate::project::architecture::delivery(loaded, &next["packet"])? {
         result["architectureContract"] = architecture;
     }
+    if let Some(context) = crate::project::product_context::assignment(loaded, &next["packet"]) {
+        result["productContext"] = context;
+    }
     if let Some(host) = agent.runtime.host.as_deref() {
         if let Some(capabilities) =
             crate::project::capabilities::delivery(loaded, &next["packet"], host)?

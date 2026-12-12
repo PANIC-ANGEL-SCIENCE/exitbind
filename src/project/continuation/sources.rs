@@ -158,7 +158,11 @@ fn git_text(root: &Path, arguments: &[&str]) -> Result<String, String> {
     Ok(value.strip_suffix('\n').unwrap_or(&value).to_owned())
 }
 
-fn git(root: &Path, arguments: &[&str], limit: u64) -> Result<Vec<u8>, String> {
+pub(in crate::project) fn git(
+    root: &Path,
+    arguments: &[&str],
+    limit: u64,
+) -> Result<Vec<u8>, String> {
     let mut command = Command::new("git");
     command
         .arg("--no-replace-objects")

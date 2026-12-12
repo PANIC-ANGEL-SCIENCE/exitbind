@@ -146,6 +146,18 @@
         "src/project/"
       ]
     },
+    "project_product_context": {
+      "features": [],
+      "covers": [
+        "src/config/mod.rs",
+        "src/host/assignment_context.rs",
+        "src/host/runtime/context.rs",
+        "src/project/agent_context.rs",
+        "src/project/context.rs",
+        "src/project/product_context.rs",
+        "src/work/recipient_context.rs"
+      ]
+    },
     "project_user_surface": {
       "features": [],
       "covers": [

@@ -29,6 +29,7 @@ pub(crate) enum Selection {
         /// Read routes for the evidence this assignment's packet covers.
         evidence: Vec<String>,
         architecture: Option<serde_json::Value>,
+        product_context: Option<serde_json::Value>,
         guidance: serde_json::Value,
         check_preparation: serde_json::Value,
     },
@@ -149,6 +150,7 @@ pub(crate) fn selection(loaded: &Loaded, agent_id: &str, profile_sha: &str) -> S
         provenance: Box::new(provenance),
         evidence,
         architecture,
+        product_context: crate::project::product_context::assignment(loaded, &next["packet"]),
         guidance,
         check_preparation,
     }

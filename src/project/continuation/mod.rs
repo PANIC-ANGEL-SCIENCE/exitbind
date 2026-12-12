@@ -11,6 +11,10 @@ mod recovery;
 pub(crate) use recovery::recover;
 pub(crate) mod runtime;
 mod sources;
+pub(super) fn validate_source_path(path: &str) -> Result<(), String> {
+    model::validate_path(path)
+}
+pub(super) use sources::git as read_local_git;
 
 use crate::{config::Loaded, evidence::hash, run::ledger};
 use chrono::{DateTime, Utc};

@@ -90,6 +90,7 @@ fn project_parts_after_reads(
 
     let rules = current_rules(loaded)?;
     let architecture = super::architecture::delivery(loaded, packet)?;
+    let product_context = super::product_context::assignment(loaded, packet);
     let capabilities = super::capabilities::delivery(loaded, packet, binding.host)?;
     // Legacy packets keep the original pre-launch re-resolution and refusal.
     let legacy_references = if crate::run::guidance_continuity::enabled(packet) {
@@ -169,6 +170,9 @@ fn project_parts_after_reads(
             architecture,
         )?;
     }
+    if let Some(context) = &product_context {
+        push_section(&mut volatile, "CURRENT PRODUCT CONTEXT", context)?;
+    }
     push_section(
         &mut volatile,
         "NATIVE CURRENT CONTEXT",
@@ -197,6 +201,11 @@ fn project_parts_after_reads(
     }
     if super::architecture::delivery(loaded, packet)? != architecture {
         return Err("architecture contract changed before native launch".into());
+    }
+    if super::product_context::assignment(loaded, packet) != product_context {
+        return Err(
+            "product context changed before native launch; refresh the current assignment".into(),
+        );
     }
     if super::specialists::delivery(
         loaded,

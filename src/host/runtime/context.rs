@@ -130,6 +130,7 @@ pub(super) fn format_agent_context(
             packet_digest,
             provenance,
             architecture,
+            product_context,
             guidance,
             check_preparation,
             ..
@@ -142,6 +143,9 @@ pub(super) fn format_agent_context(
                 lines.push(format!(
                     "Current architecture contract slice: {architecture}"
                 ));
+            }
+            if let Some(context) = product_context {
+                lines.push(format!("Current product context: {context}"));
             }
             lines.push(provenance_line(provenance));
             lines.push("Inherited global contract source identity: host-provided and unavailable to this product hook. Forbidden or superseded task scope: unobservable at this host boundary.".into());

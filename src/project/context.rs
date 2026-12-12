@@ -103,6 +103,9 @@ pub(crate) fn snapshot_for_task(loaded: &Loaded, task: Option<&str>) -> Value {
             snapshot["architectureContract"] = json!({"state": "unavailable", "reason": reason})
         }
     }
+    if let Some(context) = task.and_then(|task| super::product_context::lead(loaded, task)) {
+        snapshot["productContext"] = context;
+    }
     snapshot
 }
 

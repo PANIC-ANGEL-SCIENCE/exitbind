@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.31.32
+
+Release: https://github.com/PANIC-ANGEL-SCIENCE/exitbind/releases/tag/v0.31.32 — the tag sits on this entry's release commit, and the page lists its assets once they are published.
+
+- Carry scoped product decisions into the current Lead and worker assignment.
+  Find companion source changes and focused test candidates before editing.
+  Refresh the view when the decision source changes or becomes unavailable.
+  [Product context](docs/user-owned-agents.md#product-context)
+- Let an assigned reviewer verify the original selected checker receipt against
+  its exact execution. Preserve embedded reviewer context and direct it to the
+  complete read-only detail view when the compact reply needs expansion.
+
 ## 0.31.31
 
 Release: https://github.com/PANIC-ANGEL-SCIENCE/exitbind/releases/tag/v0.31.31 — the tag sits on this entry's release commit, and the page lists its assets once they are published.

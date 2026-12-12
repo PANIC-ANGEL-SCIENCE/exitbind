@@ -1,6 +1,6 @@
 [package]
 name = "exitbind"
-version = "0.31.31"
+version = "0.31.32"
 edition = "2021"
 rust-version = "1.75"
 description = "Bounded exact-subject acceptance and evidence binding before exit"
@@ -118,6 +118,10 @@ path = "tests/value_contract.rs"
 name = "plugin_distribution"
 required-features = ["repository-checks"]
 path = "tests/plugin_distribution.rs"
+
+[[test]]
+name = "project_product_context"
+path = "tests/project_product_context.rs"
 
 [[test]]
 name = "project_continuation"

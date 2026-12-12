@@ -269,6 +269,7 @@ fn validate_project(value: &Value, errors: &mut Vec<String>) {
             "mode",
             "id",
             "architectureContract",
+            "productContext",
             "capabilities",
             "adviserFloor",
             "verificationPreparation",
@@ -279,6 +280,9 @@ fn validate_project(value: &Value, errors: &mut Vec<String>) {
     );
     if let Some(selected) = project.get("architectureContract") {
         crate::project::architecture::validate_selection(selected, errors);
+    }
+    if let Some(selected) = project.get("productContext") {
+        crate::project::product_context::validate(selected, errors);
     }
     if let Some(selected) = project.get("capabilities") {
         if let Err(error) = crate::project::capabilities::selections(selected) {

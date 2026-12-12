@@ -52,3 +52,58 @@ or historical records needs a separate preview and owner decision.
 This route uses existing schema fields and approved resource selectors. Older
 readers retain their original configuration and may refuse capability fields;
 no current selection is silently copied into an older or active Work.
+
+## Product context
+
+A project can select an owner-maintained product decision file through
+`project.productContext.sourcePath` in its project configuration. Use a
+SourceRoot-relative file inside the Lead and intended workers' observe
+boundaries. Give changes to that file to the project owner or another
+authorized decision maintainer. Keep the file outside worker write scopes
+when workers should receive decisions without editing them.
+
+```json
+{
+  "version": 1,
+  "topics": [{
+    "id": "activity-history",
+    "keywords": ["activity history", "scan focus"],
+    "decisions": [{
+      "id": "recent-window",
+      "state": "accepted",
+      "change": "Show the latest fifteen entries on wide screens.",
+      "preserve": ["Keep the saved history and its order."],
+      "reason": "Keep recent activity visible while scanning.",
+      "reopenWhen": "A smaller screen cannot show the scan input.",
+      "source": {
+        "path": "docs/activity.md",
+        "commit": "0123456789abcdef0123456789abcdef01234567"
+      }
+    }],
+    "companions": [{
+      "base": "0123456789abcdef0123456789abcdef01234567",
+      "head": "123456789abcdef0123456789abcdef012345678"
+    }]
+  }]
+}
+```
+
+Replace the example revisions with full commit IDs already available in the
+project's local Git checkout. Each topic matches when its keywords share a
+complete term or phrase with the task. Mark exploring options `proposed` and
+earlier decisions `superseded`. When the owner corrects a decision, update
+the current entry and reference and preserve the independent requirements.
+Commit references identify exact regular repository files. The view drops an
+out-of-scope entry and reports unusable in-scope sources. It ranks test
+candidates and reports scoped paths that overlap among selected comparisons.
+Inspect the indicated code and run the focused check before drawing a behavior
+conclusion.
+
+For a Lead preparing a task, read
+`exitbind project context --task "Change activity history" --json`. The same
+selector runs on ordinary Lead and worker assignments. The complete current
+Work detail shows `recipientContext.productContext` when selected, including
+after resume. Current display replaces earlier selected context when the
+decision file or a source changes. The view carries advisory project data.
+It grants no permission, proves no check result and requires no new Work for
+a direct change.
