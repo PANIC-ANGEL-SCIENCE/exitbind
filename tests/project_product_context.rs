@@ -399,11 +399,45 @@ fn current_product_decisions_and_companion_checks_reach_the_assigned_worker() {
         &argv,
         Some("Preserve the current focus and saved history."),
     );
-    assert_eq!(assigned["currentDelivery"]["recipient"]["role"], "worker");
-    assert_eq!(
-        assigned["currentDelivery"]["instructions"]["productContext"],
-        *product
-    );
+    assert_eq!(assigned["work"], work, "{assigned}");
+    assert_eq!(assigned["effect"], "recorded", "{assigned}");
+    assert_eq!(assigned["next"]["action"], "spawn", "{assigned}");
+    let expected = assigned["next"]["assignment"].as_str().unwrap();
+    if assigned["currentDelivery"]["requiredContentComplete"] == true {
+        eprintln!("worker context delivered inline");
+        let packet = &assigned["currentDelivery"];
+        assert_eq!(packet["recipient"]["role"], "worker");
+        assert_eq!(packet["recipient"]["assignment"], expected);
+        assert_eq!(packet["context"]["scope"]["attempt"], 1);
+        assert_eq!(packet["instructions"]["productContext"], *product);
+    } else {
+        // The bounded mutation can return a reference rather than all actor
+        // bytes. Require the current permitted full route, never replay it.
+        eprintln!("worker context uses the read-only current detail reference");
+        let route = [
+            &assigned["full"],
+            &assigned["recovery"],
+            &assigned["transportCompletion"]["recovery"],
+        ]
+        .into_iter()
+        .find(|route| route["readOnly"] == true && route["command"].is_array())
+        .unwrap_or_else(|| panic!("no permitted current actor detail route: {assigned}"));
+        let full = route["command"].as_array().unwrap();
+        let args = full
+            .iter()
+            .map(|arg| arg.as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert!(args
+            .windows(3)
+            .any(|parts| parts == ["work", "detail", work]));
+        let packet = cli(&root, &args[1..]);
+        assert_eq!(packet["recipient"]["role"], "worker");
+        assert_eq!(packet["recipient"]["assignment"], expected);
+        assert_eq!(packet["recipientContext"]["productContext"], *product);
+        let next = cli(&root, &["work", "next", work, "--full"]);
+        assert_eq!(next["next"]["assignment"], expected);
+        assert_eq!(next["next"]["packet"]["attempt"], 1);
+    }
     let original = cli(&root, &["work", "detail", work, "--json"]);
 
     fs::write(root.join("docs/request.md"), "Corrected activity history\n").unwrap();
