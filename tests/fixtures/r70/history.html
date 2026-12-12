@@ -1,0 +1,18 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Inventory activity fixture</title>
+<style>
+body { font: 15px system-ui; margin: 2em; }
+#recent { position: relative; max-block-size: min(45vh, 24rem); overflow: auto; overflow-anchor: none; }
+#recent li { min-height: 22px; }
+dialog { margin-inline: auto; }
+</style>
+<input id="scanner" aria-label="Scan product">
+<button id="open">View saved activity</button>
+<button id="undo">Undo last scan</button>
+<ol id="recent" aria-label="Recent activity"></ol>
+<dialog id="saved">
+  <button id="close">Close history</button>
+  <ol id="full" aria-label="Saved activity"></ol>
+</dialog>
+<script type="module" src="./history.mjs"></script>

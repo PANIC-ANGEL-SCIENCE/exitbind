@@ -67,9 +67,9 @@ when workers should receive decisions without editing them.
   "version": 1,
   "topics": [{
     "id": "activity-history",
-    "keywords": ["activity history", "scan focus"],
+    "keywords": ["activity history", "scan focus", "최근 입력"],
     "decisions": [{
-      "id": "recent-window",
+      "id": "UX-49",
       "state": "accepted",
       "change": "Show the latest fifteen entries on wide screens.",
       "preserve": ["Keep the saved history and its order."],
@@ -77,7 +77,8 @@ when workers should receive decisions without editing them.
       "reopenWhen": "A smaller screen cannot show the scan input.",
       "source": {
         "path": "docs/activity.md",
-        "commit": "0123456789abcdef0123456789abcdef01234567"
+        "commit": "0123456789abcdef0123456789abcdef01234567",
+        "line": 1250
       }
     }],
     "companions": [{
@@ -89,15 +90,24 @@ when workers should receive decisions without editing them.
 ```
 
 Replace the example revisions with full commit IDs already available in the
-project's local Git checkout. Each topic matches when its keywords share a
-complete term or phrase with the task. Mark exploring options `proposed` and
-earlier decisions `superseded`. When the owner corrects a decision, update
-the current entry and reference and preserve the independent requirements.
-Commit references identify exact regular repository files. The view drops an
-out-of-scope entry and reports unusable in-scope sources. It ranks test
-candidates and reports scoped paths that overlap among selected comparisons.
-Inspect the indicated code and run the focused check before drawing a behavior
-conclusion.
+project's local Git checkout. Supply aliases in the language people use.
+An alias matches only when its complete words occur in the task; a short
+standalone uppercase acronym does not select a decision. Hyphenated, underscored or
+numbered IDs such as `UX-49` also match as complete identifiers. Mark exploring
+options `proposed` and earlier decisions `superseded`. When the owner corrects
+a decision, update the current entry and reference and preserve the independent
+requirements. The optional source line is an owner-maintained navigation hint,
+not a verified excerpt or a second approval.
+
+Commit references identify exact regular repository files, including documents
+too large to load as a whole. The view drops out-of-scope entries, reports
+unusable in-scope sources, and finds shared paths from metadata before reading
+a bounded set of changed hunks. A `partial` result means some changes could
+not be inspected within limits; check the scoped comparison and focused tests
+at the listed revisions. A shared path is not necessarily a conflict. A test
+path is a candidate, not a command or a passed result. A discovered check
+names a revision of the permitted path, not an unrelated private HEAD. Unauthorized reads,
+implicit fetching and automatic merge are not part of this feature.
 
 For a Lead preparing a task, read
 `exitbind project context --task "Change activity history" --json`. The same

@@ -37,7 +37,11 @@ fn commit(root: &Path, paths: &[&str], message: &str) -> String {
 }
 
 fn call(root: &Path, args: &[String], input: Option<&str>) -> Value {
-    let mut command = support::git_topology::command(env!("CARGO_BIN_EXE_exitbind"));
+    call_binary(env!("CARGO_BIN_EXE_exitbind"), root, args, input)
+}
+
+fn call_binary(binary: &str, root: &Path, args: &[String], input: Option<&str>) -> Value {
+    let mut command = support::git_topology::command(binary);
     command
         .current_dir(root)
         .args(args)
@@ -95,8 +99,7 @@ fn current_product_decisions_and_companion_checks_reach_the_assigned_worker() {
     }
     fs::write(
         root.join("docs/request.md"),
-        "Authorized activity history
-",
+        "Irrelevant project guidance.\n".repeat(1200) + "Authorized activity history\n",
     )
     .unwrap();
     fs::write(
@@ -105,7 +108,16 @@ fn current_product_decisions_and_companion_checks_reach_the_assigned_worker() {
 ",
     )
     .unwrap();
-    fs::write(root.join("src/activity.js"), "export let history = [];\n").unwrap();
+    let source_prefix = "// inert source filler, not a decision\n".repeat(850);
+    let browser_test_prefix = "// inert browser test filler\n".repeat(1050);
+    let write_activity = |line: &str| {
+        fs::write(
+            root.join("src/activity.js"),
+            format!("{source_prefix}{line}\n"),
+        )
+        .unwrap();
+    };
+    write_activity("export let history = [];");
     fs::write(
         root.join("tests/window.test.js"),
         "// exercise the activity history window\n",
@@ -121,21 +133,20 @@ fn current_product_decisions_and_companion_checks_reach_the_assigned_worker() {
         &["docs", "src", "tests", "local-only"],
         "Synthetic activity baseline",
     );
-    fs::write(
-        root.join("src/activity.js"),
-        "export let history = []; // opener\n",
-    )
-    .unwrap();
-    let opener = commit(&root, &["src"], "Move the history opener");
+    write_activity("export let history = []; // activity history opener");
+    for index in 0..26 {
+        fs::write(
+            root.join(format!("docs/{index:02}.txt")),
+            "Unrelated changes; UX and scan focus are incidental comments.\n",
+        )
+        .unwrap();
+    }
+    let opener = commit(&root, &["docs", "src"], "Move the history opener");
     git(&root, &["checkout", "-q", "--detach", &base]);
-    fs::write(
-        root.join("src/activity.js"),
-        "export let history = []; // scan focus\n",
-    )
-    .unwrap();
+    write_activity("export let history = []; // scan focus");
     fs::write(
         root.join("tests/delayed.test.js"),
-        "// delayed scan focus regression\n",
+        format!("{browser_test_prefix}// delayed scan focus regression\n"),
     )
     .unwrap();
     let focus = commit(&root, &["src", "tests"], "Guard delayed scan focus");
@@ -179,8 +190,8 @@ fn current_product_decisions_and_companion_checks_reach_the_assigned_worker() {
     config["agents"]["lead"]["observe"] = json!(["docs", "src", "tests"]);
     write_json(&root, "exitbind.json", &config);
     let mut registry = json!({"version":1,"topics":[{
-        "id":"activity","keywords":["activity history","scan focus"],"decisions":[
-            decision("wide","accepted","Use fifteen rows.","docs/request.md",&base),
+        "id":"activity","keywords":["activity history","scan focus","최근 입력","최근 입력에서","UX","HTTP"],"decisions":[
+            decision("UX-49","accepted","Use fifteen rows.","docs/request.md",&base),
             decision("focus","accepted","Keep live scan focus.","docs/independent.md",&base),
             decision("idea","proposed","Try ten rows.","docs/request.md",&base),
             decision("old","superseded","Use an open-ended table.","docs/request.md",&base),
@@ -188,6 +199,7 @@ fn current_product_decisions_and_companion_checks_reach_the_assigned_worker() {
         ],
         "companions":[{"base":base,"head":opener},{"base":base,"head":focus},{"base":base,"head":private}]
     }]});
+    registry["topics"][0]["decisions"][0]["source"]["line"] = json!(1201);
     write_json(&root, REGISTRY, &registry);
     let unrelated = cli(
         &root,
@@ -200,6 +212,70 @@ fn current_product_decisions_and_companion_checks_reach_the_assigned_worker() {
         ],
     );
     assert!(unrelated.get("productContext").is_none());
+    for query in [
+        "최근 입력 행을 늘려줘",
+        "최근 입력에서 데스크톱은 15건 보이게. 기존 동작은 유지해줘.",
+        "최근 입력 focus",
+        "Extending activity history",
+        "UX-49 부탁해",
+    ] {
+        let value = cli(&root, &["project", "context", "--task", query, "--json"]);
+        let selected = &value["productContext"];
+        assert_eq!(
+            selected["topics"][0]["decisions"][0]["state"], "accepted",
+            "{value}"
+        );
+        assert!(selected.to_string().len() <= 4096);
+    }
+    for query in [
+        "UX toolbar",
+        "Change HTTP caching headers",
+        "UX-490",
+        "focus UX",
+        "최근 입력해서",
+        "replacing the acrylic shade",
+    ] {
+        let unmatched = cli(&root, &["project", "context", "--task", query, "--json"]);
+        assert!(
+            unmatched.get("productContext").is_none(),
+            "{query}: {unmatched}"
+        );
+    }
+    if let Ok(stable) = std::env::var("EXITBIND_R70_STABLE") {
+        let mut legacy = registry.clone();
+        legacy["topics"][0]["decisions"][0]["source"]
+            .as_object_mut()
+            .unwrap()
+            .remove("line");
+        write_json(&root, REGISTRY, &legacy);
+        for query in [
+            GOAL,
+            "최근 입력 행을 늘려줘",
+            "최근 입력 focus",
+            "Extending activity history",
+            "UX-49 부탁해",
+        ] {
+            let args = ["project", "context", "--task", query, "--json"].map(str::to_owned);
+            for binary in [&stable, env!("CARGO_BIN_EXE_exitbind")] {
+                let value = call_binary(binary, &root, &args, None);
+                let context = &value["productContext"];
+                let name = if binary == stable {
+                    "stable"
+                } else {
+                    "candidate"
+                };
+                println!(
+                    "{name} {:?}: delivered={}B decision={:?}, coverage={:?}, overlap={:?}",
+                    query,
+                    context.to_string().len(),
+                    context["topics"][0]["decisions"][0]["state"],
+                    context["topics"][0]["sourceClues"]["companions"][0]["state"],
+                    context["topics"][0]["sourceClues"]["overlap"]
+                );
+            }
+        }
+        write_json(&root, REGISTRY, &registry);
+    }
     let lead = cli(&root, &["project", "context", "--task", GOAL, "--json"]);
     let product = &lead["productContext"];
     assert_eq!(product["state"], "current", "{lead}");
@@ -209,8 +285,11 @@ fn current_product_decisions_and_companion_checks_reach_the_assigned_worker() {
     assert_eq!(topic["decisions"][2]["state"], "proposed");
     assert_eq!(topic["decisions"][3]["state"], "superseded");
     assert!(topic["decisions"][0]["source"]["blob"].is_string());
+    assert_eq!(topic["decisions"][0]["source"]["line"], 1201);
     let clues = &topic["sourceClues"];
     assert_eq!(clues["overlap"], json!(["src/activity.js"]));
+    assert_eq!(clues["coverage"], "partial");
+    assert_eq!(clues["companions"][0]["paths"][0], "src/activity.js");
     assert_eq!(
         clues["focusedChecks"]["paths"],
         json!(["tests/window.test.js"])
@@ -222,6 +301,61 @@ fn current_product_decisions_and_companion_checks_reach_the_assigned_worker() {
     );
     assert!(!product.to_string().contains("PRIVATE_"));
     assert!(!product.to_string().contains(&private));
+
+    // Observe the same registry with decision-document-only access. Neither
+    // companion works in that narrower scope, even though their refs are valid.
+    let mut narrow = config.clone();
+    narrow["agents"]["lead"]["observe"] = json!(["docs/request.md", REGISTRY]);
+    write_json(&root, "exitbind.json", &narrow);
+    git(&root, &["checkout", "-q", "--detach", &private]);
+    let scoped = cli(&root, &["project", "context", "--task", GOAL, "--json"]);
+    let scoped = &scoped["productContext"];
+    assert_eq!(
+        scoped["topics"][0]["decisions"].as_array().unwrap().len(),
+        3
+    );
+    for forbidden in [
+        &opener,
+        &focus,
+        &private,
+        "src/activity.js",
+        "tests/delayed.test.js",
+        "PRIVATE_",
+    ] {
+        assert!(
+            !scoped.to_string().contains(forbidden),
+            "{forbidden}: {scoped}"
+        );
+    }
+    assert!(scoped["topics"][0]["sourceClues"]["focusedChecks"]
+        .get("commit")
+        .is_none());
+    narrow["agents"]["lead"]["observe"] =
+        json!(["docs/request.md", REGISTRY, "tests/window.test.js"]);
+    write_json(&root, "exitbind.json", &narrow);
+    let scoped = cli(&root, &["project", "context", "--task", GOAL, "--json"]);
+    let context = &scoped["productContext"];
+    assert!(!context.to_string().contains(&private));
+    let checks = &context["topics"][0]["sourceClues"]["focusedChecks"];
+    assert_eq!(checks["paths"], json!(["tests/window.test.js"]));
+    assert_eq!(checks["commit"], base);
+    assert_eq!(checks["references"][0]["path"], "tests/window.test.js");
+    assert_eq!(checks["references"][0]["commit"], base);
+    git(&root, &["checkout", "-q", "--detach", &base]);
+    write_json(&root, "exitbind.json", &config);
+
+    // The leaf entry remains in the tree but its permitted blob is absent.
+    // Ordinary reads must report that honestly, without fetching anything.
+    let oid = git(&root, &["rev-parse", &format!("{base}:docs/request.md")]);
+    let (directory, suffix) = oid.split_at(2);
+    let object = root.join(".git/objects").join(directory).join(suffix);
+    let bytes = fs::read(&object).unwrap();
+    fs::remove_file(&object).unwrap();
+    let missing = cli(&root, &["project", "context", "--task", GOAL, "--json"]);
+    fs::write(&object, bytes).unwrap();
+    let missing = &missing["productContext"]["topics"][0]["decisions"][0];
+    assert_eq!(missing["state"], "source_unavailable");
+    assert!(missing.get("change").is_none());
 
     let started = cli(
         &root,

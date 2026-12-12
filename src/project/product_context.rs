@@ -7,6 +7,7 @@ use crate::{config::Loaded, evidence::hash};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
+    cell::Cell,
     collections::{BTreeMap, BTreeSet},
     path::Path,
 };
@@ -14,7 +15,11 @@ use std::{
 const REGISTRY_BYTES: u64 = 32 * 1024;
 const DELIVERY_BYTES: usize = 4 * 1024;
 const GIT_OUTPUT_BYTES: u64 = 32 * 1024;
-const DIFF_FILES: usize = 16;
+const HUNK_FILES: usize = 16;
+const GIT_CALLS: usize = 256;
+const GIT_TOTAL_BYTES: u64 = 512 * 1024;
+const HUNK_BYTES: u64 = 12 * 1024;
+const HUNK_INPUT_BYTES: u64 = 2 * 1024 * 1024;
 const SOURCE_BYTES: u64 = 24 * 1024;
 const CHECK_FILES: usize = 5;
 
@@ -67,6 +72,8 @@ enum DecisionState {
 struct Source {
     path: String,
     commit: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    line: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -132,6 +139,8 @@ fn view(loaded: &Loaded, task: &str, observe: &[String]) -> Option<Value> {
         }
         let mut value = json!({"state":"current","registryFile":selected.source_path,"topics":topics,
             "authority":"advisory project data; proposed and superseded options are historical context"});
+        let digest = hash::value(&value);
+        value["selectionSha256"] = json!(digest);
         if serde_json::to_vec(&value)
             .map_err(|_| "product context is invalid")?
             .len()
@@ -139,8 +148,6 @@ fn view(loaded: &Loaded, task: &str, observe: &[String]) -> Option<Value> {
         {
             return Err("matching product context exceeds the delivery bound");
         }
-        let digest = hash::value(&value);
-        value["selectionSha256"] = json!(digest);
         Ok(Some(value))
     };
     match current() {
@@ -166,14 +173,30 @@ fn selected_topics<'a>(registry: &'a Registry, task: &str) -> Result<Vec<&'a Top
         if topic.keywords.len() > 8 || !bounded_text(&topic.id, 80) {
             return Err("invalid product context topic");
         }
+        let explicit = identifiers(task).any(|word| {
+            word.to_lowercase() == topic.id.to_lowercase()
+                || topic
+                    .decisions
+                    .iter()
+                    .any(|id| word.to_lowercase() == id.id.to_lowercase())
+        });
         let score = topic
             .keywords
             .iter()
             .filter(|keyword| {
+                let acronym = keyword.chars().any(|c| c.is_ascii_uppercase())
+                    && keyword
+                        .chars()
+                        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit());
                 let keyword = terms(keyword);
-                !keyword.is_empty() && keyword.is_subset(&task_terms)
+                (keyword.len() > 1
+                    || keyword
+                        .iter()
+                        .any(|word| !acronym && (word.chars().count() >= 4 || !word.is_ascii())))
+                    && keyword.is_subset(&task_terms)
             })
-            .count();
+            .count()
+            + usize::from(explicit) * 9;
         if score > 0 {
             selected.push((score, topic));
         }
@@ -194,6 +217,10 @@ fn valid_topic(topic: &Topic) -> bool {
                 && ids.insert(&decision.id)
                 && bounded_text(&decision.change, 512)
                 && bounded_text(&decision.reason, 512)
+                && decision
+                    .source
+                    .line
+                    .map_or(true, |line| (1..=1_000_000).contains(&line))
                 && decision.preserve.len() <= 5
                 && decision.preserve.iter().all(|text| bounded_text(text, 256))
                 && decision
@@ -208,10 +235,20 @@ fn bounded_text(text: &str, limit: usize) -> bool {
 }
 
 fn terms(text: &str) -> BTreeSet<String> {
-    text.split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|word| (3..=40).contains(&word.len()))
-        .map(str::to_ascii_lowercase)
+    text.split(|c: char| !c.is_alphanumeric())
+        .filter(|word| (2..=40).contains(&word.chars().count()))
+        .map(str::to_lowercase)
         .collect()
+}
+
+fn identifiers(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_alphanumeric() && c != '-' && c != '_')
+        .filter(|word| {
+            word.len() <= 80
+                && word
+                    .chars()
+                    .any(|c| c == '-' || c == '_' || c.is_ascii_digit())
+        })
 }
 
 struct Scope<'a> {
@@ -220,6 +257,22 @@ struct Scope<'a> {
 }
 
 impl Scope<'_> {
+    fn git_paths(&self) -> Vec<String> {
+        self.observe
+            .iter()
+            .filter_map(|value| {
+                if value == "**" {
+                    Some(":(top)**".to_owned())
+                } else {
+                    let prefix = value.strip_suffix("/**").unwrap_or(value);
+                    continuation::validate_source_path(prefix)
+                        .ok()
+                        .map(|_| literal(prefix))
+                }
+            })
+            .collect()
+    }
+
     fn permits(&self, name: &str) -> bool {
         continuation::validate_source_path(name).is_ok()
             && self.observe.iter().any(|scope| {
@@ -232,18 +285,46 @@ impl Scope<'_> {
     }
 }
 
-struct Git<'a>(&'a Path);
+struct Git<'a> {
+    root: &'a Path,
+    attempts: Cell<usize>,
+    bytes: Cell<u64>,
+    bounded: Cell<bool>,
+}
 
 impl<'a> Git<'a> {
     fn at(root: &'a Path) -> Option<Self> {
-        let git = Self(root);
+        let git = Self {
+            root,
+            attempts: Cell::new(0),
+            bytes: Cell::new(0),
+            bounded: Cell::new(false),
+        };
         let top = git.read(&["rev-parse", "--show-toplevel"], 4096)?;
         (root.to_str()? == top.strip_suffix('\n')?).then_some(git)
     }
 
     fn read(&self, args: &[&str], limit: u64) -> Option<String> {
-        let bytes = continuation::read_local_git(self.0, args, limit).ok()?;
-        String::from_utf8(bytes).ok()
+        // Charge requested output plus one overflow probe, even on truncation.
+        // Bounds remain finite if every candidate is unreadable or oversized.
+        let limit = limit.min(GIT_TOTAL_BYTES.saturating_sub(self.bytes.get() + 1));
+        if limit == 0 || self.attempts.get() >= GIT_CALLS {
+            self.bounded.set(true);
+            return None;
+        }
+        self.attempts.set(self.attempts.get() + 1);
+        let bytes = continuation::read_local_git(self.root, args, limit);
+        match bytes {
+            Ok(bytes) => {
+                self.bytes.set(self.bytes.get() + bytes.len() as u64);
+                String::from_utf8(bytes).ok()
+            }
+            Err(_) => {
+                self.bytes.set(self.bytes.get() + limit + 1);
+                self.bounded.set(true);
+                None
+            }
+        }
     }
 
     fn commit(&self, revision: &str) -> bool {
@@ -256,18 +337,91 @@ impl<'a> Git<'a> {
                 .is_some_and(|text| text.strip_suffix('\n') == Some(revision))
     }
 
-    fn blob(&self, revision: &str, file: &str) -> Option<(String, String)> {
+    fn blob_id(&self, revision: &str, file: &str) -> Option<String> {
         let entry = self.read(&["ls-tree", "-z", revision, "--", &literal(file)], 4096)?;
         let (metadata, actual_file) = entry.strip_suffix('\0')?.split_once('\t')?;
         let (kind, oid) = metadata.rsplit_once(' ')?;
-        if actual_file != file || !matches!(kind, "100644 blob" | "100755 blob") {
+        if actual_file != file || !exact_oid(oid) || !matches!(kind, "100644 blob" | "100755 blob")
+        {
+            return None;
+        }
+        // A tree entry alone does not establish that its referenced object
+        // exists locally. The continuation Git reader disables lazy fetch.
+        let kind = self.read(&["cat-file", "-t", oid], 32)?;
+        (kind == "blob\n").then(|| oid.to_owned())
+    }
+
+    fn blob(&self, oid: &str) -> Option<String> {
+        let size: u64 = self
+            .read(&["cat-file", "-s", oid], 32)?
+            .trim()
+            .parse()
+            .ok()?;
+        if size > SOURCE_BYTES {
+            self.bounded.set(true);
             return None;
         }
         let bytes = self.read(&["cat-file", "blob", oid], SOURCE_BYTES)?;
-        if bytes.contains('\0') {
+        (!bytes.contains('\0')).then_some(bytes)
+    }
+
+    fn path_revision(&self, head: &str, file: &str) -> Option<String> {
+        let revision = self.read(
+            &[
+                "log",
+                "-1",
+                "--format=%H",
+                "--no-decorate",
+                "--no-notes",
+                head,
+                "--",
+                &literal(file),
+            ],
+            128,
+        )?;
+        let revision = revision.trim_end_matches('\n');
+        exact_oid(revision).then(|| revision.to_owned())
+    }
+
+    fn hunk(&self, companion: &Companion, file: &str) -> Option<String> {
+        // Limit input preparation as well as subprocess output. An enormous
+        // object cannot silently become a full diff just because its few changed
+        // lines fit the output budget. Missing objects are not fetched.
+        let bounds = [
+            self.blob_id(&companion.base, file),
+            self.blob_id(&companion.head, file),
+        ];
+        let mut total = 0u64;
+        for oid in bounds.iter().flatten() {
+            let bytes: u64 = self
+                .read(&["cat-file", "-s", oid], 32)?
+                .trim()
+                .parse()
+                .ok()?;
+            total = total.checked_add(bytes)?;
+        }
+        if total == 0 || total > HUNK_INPUT_BYTES {
             return None;
         }
-        Some((oid.to_owned(), bytes))
+        // Only pass regular known blobs to Git. New/deleted entries get a
+        // bounded sample if small; their metadata remains a scoped path clue.
+        match (&bounds[0], &bounds[1]) {
+            (Some(old), Some(new)) => self.read(
+                &[
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--unified=2",
+                    old,
+                    new,
+                ],
+                HUNK_BYTES,
+            ),
+            (None, Some(oid)) | (Some(oid), None) => {
+                self.read(&["cat-file", "blob", oid], HUNK_BYTES)
+            }
+            _ => None,
+        }
     }
 }
 
@@ -293,11 +447,14 @@ fn topic_view(topic: &Topic, scope: &Scope<'_>, git: Option<&Git<'_>>) -> Value 
             }
             let blob = git
                 .filter(|git| git.commit(&source.commit))
-                .and_then(|git| git.blob(&source.commit, &source.path));
+                .and_then(|git| git.blob_id(&source.commit, &source.path));
             Some(match blob {
-                Some((oid, _)) => {
+                Some(oid) => {
                     let mut value = json!(decision);
                     value["source"] = json!({"file":source.path,"commit":source.commit,"blob":oid});
+                    if let Some(line) = source.line {
+                        value["source"]["line"] = json!(line);
+                    }
                     value
                 }
                 None if exact_oid(&source.commit) => {
@@ -326,11 +483,7 @@ fn topic_view(topic: &Topic, scope: &Scope<'_>, git: Option<&Git<'_>>) -> Value 
 }
 
 fn score(text: &str, keywords: &BTreeSet<String>) -> usize {
-    let lowercase = text.to_ascii_lowercase();
-    keywords
-        .iter()
-        .filter(|word| lowercase.contains(*word))
-        .count()
+    terms(text).intersection(keywords).count()
 }
 
 fn source_clues(
@@ -339,79 +492,98 @@ fn source_clues(
     companions: &[Companion],
     keywords: &BTreeSet<String>,
 ) -> Value {
-    let mut overlap = BTreeMap::<String, usize>::new();
-    let revisions = companions
+    let mut shared_counts = BTreeMap::<String, usize>::new();
+    let pathspecs = scope.git_paths();
+    let mut partial = pathspecs.is_empty();
+    let comparisons = companions
         .iter()
         .filter_map(|companion| {
             if !git.commit(&companion.base) || !git.commit(&companion.head) {
-                return Some(json!({"state":"source_unavailable"}));
-            }
-            let Some(changed) = git.read(
-                &[
-                    "diff",
-                    "--name-only",
-                    "-z",
-                    "--no-ext-diff",
-                    "--no-textconv",
-                    "--no-renames",
-                    &companion.base,
-                    &companion.head,
-                    "--",
-                ],
-                GIT_OUTPUT_BYTES,
-            ) else {
-                return Some(json!({"state":"unavailable"}));
-            };
-            let paths = changed
-                .split_terminator('\0')
-                .filter(|name| scope.permits(name))
-                .collect::<Vec<_>>();
-            if paths.len() > DIFF_FILES {
-                return Some(json!({"state":"too_many_paths"}));
-            }
-            let mut selected = Vec::new();
-            let mut changed_checks = Vec::new();
-            for name in paths {
-                let Some((_, content)) = git
-                    .blob(&companion.head, name)
-                    .or_else(|| git.blob(&companion.base, name))
-                else {
-                    continue;
-                };
-                let relevance = score(name, keywords) + score(&content, keywords);
-                if relevance > 0 {
-                    selected.push((relevance, name));
-                    *overlap.entry(name.to_owned()).or_default() += 1;
-                    if test_path(name) && git.blob(&companion.head, name).is_some() {
-                        changed_checks.push((relevance, name));
-                    }
-                }
-            }
-            if selected.is_empty() {
+                partial = true;
                 return None;
             }
-            selected.sort_by_key(|(count, name)| (std::cmp::Reverse(*count), *name));
-            changed_checks.sort_by_key(|(count, name)| (std::cmp::Reverse(*count), *name));
+            if pathspecs.is_empty() {
+                return None;
+            }
+            let mut args = vec![
+                "diff",
+                "--name-only",
+                "-z",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-renames",
+                &companion.base,
+                &companion.head,
+                "--",
+            ];
+            args.extend(pathspecs.iter().map(String::as_str));
+            let Some(changed) = git.read(&args, GIT_OUTPUT_BYTES) else {
+                partial = true;
+                return None;
+            };
+            let paths: Vec<_> = changed
+                .split_terminator('\0')
+                .filter(|name| scope.permits(name))
+                .map(|name| {
+                    *shared_counts.entry(name.to_owned()).or_default() += 1;
+                    name.to_owned()
+                })
+                .collect();
+            // Do not expose private-only companion revisions or path counts.
+            (!paths.is_empty()).then_some((companion, paths))
+        })
+        .collect::<Vec<_>>();
+
+    let mut overlap = shared_counts
+        .iter()
+        .filter(|(_, n)| **n > 1)
+        .map(|(name, n)| (*n, name))
+        .collect::<Vec<_>>();
+    overlap.sort_by_key(|(n, name)| (std::cmp::Reverse(*n), *name));
+    let overlap: Vec<_> = overlap.into_iter().take(4).map(|(_, name)| name).collect();
+
+    let revisions = comparisons
+        .into_iter()
+        .map(|(companion, mut paths)| {
+            let priority = |name: &str| {
+                (
+                    shared_counts[name] > 1,
+                    test_path(name),
+                    score(name, keywords),
+                )
+            };
+            paths.sort_by(|a, b| priority(b).cmp(&priority(a)).then(a.cmp(b)));
+            partial |= paths.len() > HUNK_FILES;
+            let mut selected = Vec::new();
+            let mut changed_checks = Vec::new();
+            for name in paths.iter().take(HUNK_FILES) {
+                let (shared, check, filename) = priority(name);
+                let hunk = git.hunk(companion, name);
+                partial |= hunk.is_none();
+                let relevance = hunk.as_deref().map_or(0, |hunk| score(hunk, keywords));
+                let candidate = (shared, filename + relevance, name);
+                if shared || filename + relevance > 0 {
+                    selected.push(candidate);
+                }
+                if check && git.blob_id(&companion.head, name).is_some() {
+                    changed_checks.push((filename + relevance, name));
+                }
+            }
+            selected.sort_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)).then(a.2.cmp(b.2)));
+            changed_checks.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
             let paths = selected
                 .into_iter()
                 .take(4)
-                .map(|(_, name)| name)
+                .map(|(_, _, name)| name)
                 .collect::<Vec<_>>();
-            Some(
-                json!({"state":"current","base":companion.base,"head":companion.head,"paths":paths,
+            json!({"state":"current","base":companion.base,"head":companion.head,"paths":paths,
             "focusedChecks":{"commit":companion.head,"paths":changed_checks.into_iter()
-                .take(CHECK_FILES).map(|(_, name)| name).collect::<Vec<_>>()}}),
-            )
+                .take(CHECK_FILES).map(|(_, name)| name).collect::<Vec<_>>()}})
         })
         .collect::<Vec<_>>();
-    let overlap = overlap
-        .into_iter()
-        .filter(|(_, count)| *count > 1)
-        .map(|(path, _)| path)
-        .take(4)
-        .collect::<Vec<_>>();
-    json!({"state":"current","companions":revisions,"overlap":overlap,
-           "focusedChecks":focused_checks(git, scope, keywords),
+    let checks = focused_checks(git, scope, keywords);
+    json!({"state":"current","coverage":if partial || git.bounded.get() {"partial"} else {"bounded"},
+           "companions":revisions,"overlap":overlap,"focusedChecks":checks,
            "meaning":"source clues for inspection; matching paths do not establish behavior or a passed check"})
 }
 
@@ -423,20 +595,7 @@ fn focused_checks(git: &Git<'_>, scope: &Scope<'_>, keywords: &BTreeSet<String>)
     if !git.commit(head) {
         return json!({"state":"unavailable"});
     }
-    let scopes = scope
-        .observe
-        .iter()
-        .filter_map(|value| {
-            if value == "**" {
-                Some(":(top)**".to_owned())
-            } else {
-                let prefix = value.strip_suffix("/**").unwrap_or(value);
-                continuation::validate_source_path(prefix)
-                    .ok()
-                    .map(|_| literal(prefix))
-            }
-        })
-        .collect::<Vec<_>>();
+    let scopes = scope.git_paths();
     if scopes.is_empty() {
         return json!({"state":"unavailable"});
     }
@@ -454,14 +613,41 @@ fn focused_checks(git: &Git<'_>, scope: &Scope<'_>, keywords: &BTreeSet<String>)
         .into_iter()
         .take(24)
         .filter_map(|name| {
-            let (_, content) = git.blob(head, name)?;
-            let relevance = score(name, keywords) + score(&content, keywords);
-            (relevance > 0).then(|| (relevance, name.to_owned()))
+            let oid = git.blob_id(head, name)?;
+            let filename = score(name, keywords);
+            let relevance = filename
+                + git
+                    .blob(&oid)
+                    .map_or(0, |content| score(&content, keywords));
+            (relevance > 0).then(|| (relevance, name, oid))
         })
         .collect::<Vec<_>>();
-    paths.sort_by_key(|(relevance, name)| (std::cmp::Reverse(*relevance), name.clone()));
-    json!({"state":"candidates","commit":head,
-           "paths":paths.into_iter().take(CHECK_FILES).map(|(_, path)| path).collect::<Vec<_>>()})
+    paths.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
+    let references = paths
+        .into_iter()
+        .take(CHECK_FILES)
+        .filter_map(|(_, file, oid)| {
+            // A global HEAD may identify an unrelated private-only commit. Name
+            // the path's safe introducing revision, and verify its exact blob.
+            let revision = git.path_revision(head, file)?;
+            let actual = git.blob_id(&revision, file)?;
+            (actual == oid).then(|| json!({"path":file,"commit":revision,"blob":oid}))
+        })
+        .collect::<Vec<_>>();
+    let Some(first) = references.first() else {
+        return json!({"state":"empty"});
+    };
+    let anchor = references
+        .iter()
+        .all(|r| r["commit"] == first["commit"])
+        .then(|| first["commit"].clone());
+    let mut value = json!({"state":"candidates",
+        "paths":references.iter().map(|reference| reference["path"].clone()).collect::<Vec<_>>(),
+        "references":references});
+    if let Some(anchor) = anchor {
+        value["commit"] = anchor;
+    }
+    value
 }
 
 fn test_path(path: &str) -> bool {
