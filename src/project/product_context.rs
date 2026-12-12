@@ -619,7 +619,7 @@ fn focused_checks(git: &Git<'_>, scope: &Scope<'_>, keywords: &BTreeSet<String>)
                 + git
                     .blob(&oid)
                     .map_or(0, |content| score(&content, keywords));
-            (relevance > 0).then(|| (relevance, name, oid))
+            (relevance > 0).then_some((relevance, name, oid))
         })
         .collect::<Vec<_>>();
     paths.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
