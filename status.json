@@ -6,13 +6,13 @@
     "sha": "c13d50f59850aa0573539cd45286320c549d26be"
   },
   "release": {
-    "label": "v0.31.31",
-    "tag": "v0.31.31",
-    "release_id": 457201619
+    "label": "v0.31.32",
+    "tag": "v0.31.32",
+    "release_id": 479281344
   },
   "license": {
     "label": "MIT",
     "spdx": "MIT"
   },
-  "checked_at": "2026-12-12T07:55:42.853165+00:00"
+  "checked_at": "2026-12-12T08:15:11.965458+00:00"
 }
