@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.31.33
+
+Release: https://github.com/PANIC-ANGEL-SCIENCE/exitbind/releases/tag/v0.31.33 — the tag sits on this entry's release commit, and the page lists its assets once they are published.
+
+- Give a native first-implementation Worker verified context for competing branch edits. Omit patch claims when history or provenance cannot be verified.
+- Give reviewers a narrower evidence trail for before-and-after comparison without treating the result as a demonstrated improvement in first-patch quality.
+- Include Design Pack 0.7.29: extend guidance for evolving an existing product and selecting review roles, and distinguish row-edge state stripes from other status cues.
+
 ## 0.31.32
 
 Release: https://github.com/PANIC-ANGEL-SCIENCE/exitbind/releases/tag/v0.31.32 — the tag sits on this entry's release commit, and the page lists its assets once they are published.
