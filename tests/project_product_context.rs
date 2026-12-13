@@ -3,6 +3,7 @@
 mod support;
 
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::{fs, io::Write, path::Path, process::Stdio};
 
 const GOAL: &str = "Adapt the activity history window and preserve scan focus";
@@ -109,8 +110,20 @@ fn accepted_rule_and_exception_deliver_revision_bound_regressions() {
     fs::write(
         root.join(exception),
         concat!(
+            "<!-- [Single-line comment](../tests/invalid.test.js) -->\n",
+            "<!--\n",
+            "[Multiline comment](../tests/invalid.test.js)\n",
+            "-->\n",
+            "````markdown\n",
+            "```\n",
+            "[Backtick fence](../tests/invalid.test.js)\n",
+            "````\n",
+            "   ~~~markdown\n",
+            "[Tilde fence](../tests/invalid.test.js)\n",
+            "   ~~~\n",
             "Retry the retained input using the chosen profile. ",
             "[Explicit retry regression](../tests/layout.test.js#L1001) ",
+            "<!-- [Inline comment](../tests/invalid.test.js) --> ",
             "[PRIVATE_CHECK_LABEL](../private/tests/PRIVATE_CHECK_FILE.py) ",
             "[invalid](../tests/invalid.test.js#L1-L2) ",
             "[escaping](../../tests/invalid.test.js) ",
@@ -204,7 +217,7 @@ fn accepted_rule_and_exception_deliver_revision_bound_regressions() {
     }]});
     let choices = &mut registry["topics"][0]["decisions"];
     choices[0]["source"]["line"] = json!(1);
-    choices[1]["source"]["line"] = json!(1);
+    choices[1]["source"]["line"] = json!(12);
     write_json(&root, REGISTRY, &registry);
 
     let lead = cli(&root, &["project", "context", "--task", ask, "--json"]);
@@ -233,6 +246,80 @@ fn accepted_rule_and_exception_deliver_revision_bound_regressions() {
     assert!(context.to_string().len() <= 4096);
     assert!(!context.to_string().contains(&private));
     assert!(!context.to_string().contains("PRIVATE_CHECK"));
+
+    let mut other_line = registry.clone();
+    for non_prose in [1, 3, 7, 10] {
+        other_line["topics"][0]["decisions"][1]["source"]["line"] = json!(non_prose);
+        write_json(&root, REGISTRY, &other_line);
+        let response = cli(&root, &["project", "context", "--task", ask, "--json"]);
+        let observed = actual(&response["productContext"]);
+        assert_eq!(observed[0], expected_checks[0]);
+        assert!(observed[1].is_null(), "{non_prose}: {response}");
+    }
+
+    // Grow valid independent decision text until the core projection still
+    // fits but the optional check fields would make the entire view overflow.
+    let mut padded = registry.clone();
+    let mut core = context.clone();
+    for index in 0..2 {
+        let projected = &mut core["topics"][0]["decisions"][index];
+        projected
+            .as_object_mut()
+            .unwrap()
+            .remove("regressionChecks");
+        let requirements = json!([
+            "Keep the existing connection details. ".repeat(5),
+            "Preserve the prior inspection state. ".repeat(5),
+            "Retain the selected profile only after success. ".repeat(5)
+        ]);
+        projected["preserve"] = requirements.clone();
+        padded["topics"][0]["decisions"][index]["preserve"] = requirements;
+    }
+    let mut padding = 3995 - core.to_string().len();
+    for decision in padded["topics"][0]["decisions"].as_array_mut().unwrap() {
+        for field in ["change", "reason"] {
+            let original = decision[field].as_str().unwrap();
+            let size = padding.min(512 - original.len());
+            decision[field] = json!(format!("{original}{}", "x".repeat(size)));
+            padding -= size;
+        }
+    }
+    assert_eq!(padding, 0);
+    write_json(&root, REGISTRY, &padded);
+    let response = cli(&root, &["project", "context", "--task", ask, "--json"]);
+    let bounded = &response["productContext"];
+    assert_eq!(bounded["state"], "current", "{bounded}");
+    let decisions = bounded["topics"][0]["decisions"].as_array().unwrap();
+    assert_eq!(decisions.len(), 2);
+    for (rendered, recorded) in decisions
+        .iter()
+        .zip(padded["topics"][0]["decisions"].as_array().unwrap())
+    {
+        assert_eq!(rendered["id"], recorded["id"]);
+        assert_eq!(rendered["change"], recorded["change"]);
+        assert!(rendered.get("regressionChecks").is_none());
+    }
+    assert_eq!(bounded["topics"][0]["sourceClues"]["coverage"], "partial");
+    assert_eq!(bounded.to_string().len(), 3995);
+    let mut hashed = bounded.clone();
+    let digest = hashed
+        .as_object_mut()
+        .unwrap()
+        .remove("selectionSha256")
+        .unwrap();
+    assert_eq!(digest, format!("{:x}", Sha256::digest(hashed.to_string())));
+
+    padded["topics"][0]["decisions"][0]["preserve"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("Keep the original state. ".repeat(8)));
+    write_json(&root, REGISTRY, &padded);
+    let overflow = cli(&root, &["project", "context", "--task", ask, "--json"]);
+    assert_eq!(
+        overflow["productContext"],
+        json!({"state":"unavailable","reason":"matching product context exceeds the delivery bound"})
+    );
+    write_json(&root, REGISTRY, &registry);
 
     let start = cli(
         &root,

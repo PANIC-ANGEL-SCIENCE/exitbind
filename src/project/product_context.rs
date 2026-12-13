@@ -141,12 +141,23 @@ fn view(loaded: &Loaded, task: &str, observe: &[String]) -> Option<Value> {
             "authority":"advisory project data; proposed and superseded options are historical context"});
         let digest = hash::value(&value);
         value["selectionSha256"] = json!(digest);
-        if serde_json::to_vec(&value)
+        let mut trimmed = false;
+        while serde_json::to_vec(&value)
             .map_err(|_| "product context is invalid")?
             .len()
             > DELIVERY_BYTES
         {
-            return Err("matching product context exceeds the delivery bound");
+            if !omit_last_regression_checks(&mut value["topics"]) {
+                return Err("matching product context exceeds the delivery bound");
+            }
+            trimmed = true;
+        }
+        if trimmed {
+            // The old digest occupied the same bytes. Rebind the final view.
+            if let Some(object) = value.as_object_mut() {
+                object.remove("selectionSha256");
+            }
+            value["selectionSha256"] = json!(hash::value(&value));
         }
         Ok(Some(value))
     };
@@ -154,6 +165,27 @@ fn view(loaded: &Loaded, task: &str, observe: &[String]) -> Option<Value> {
         Ok(value) => value,
         Err(reason) => Some(json!({"state":"unavailable","reason":reason})),
     }
+}
+
+fn omit_last_regression_checks(topics: &mut Value) -> bool {
+    let Some(topics) = topics.as_array_mut() else {
+        return false;
+    };
+    for topic in topics.iter_mut().rev() {
+        let Some(decisions) = topic["decisions"].as_array_mut() else {
+            continue;
+        };
+        if decisions
+            .iter_mut()
+            .rev()
+            .filter_map(Value::as_object_mut)
+            .any(|decision| decision.remove("regressionChecks").is_some())
+        {
+            topic["sourceClues"]["coverage"] = json!("partial");
+            return true;
+        }
+    }
+    false
 }
 
 fn registry_bytes(root: &Path, source: &str) -> Result<Vec<u8>, &'static str> {
@@ -542,7 +574,8 @@ fn regression_checks(
     let note_blob = anchor["blob"].as_str()?;
     let note = git.blob(note_blob)?;
     let mut seen = BTreeSet::new();
-    let mut links = markdown_destinations(note.lines().nth(line)?)
+    let mut links = markdown_line_destinations(&note, line)?
+        .into_iter()
         .filter_map(|destination| check_destination(&source.path, destination))
         .filter(|(file, _)| scope.permits(file))
         .filter(|link| seen.insert(link.clone()))
@@ -592,14 +625,75 @@ fn regression_checks(
     Some(json!({"state":state,"references":references}))
 }
 
-// Recognize bare inline destinations on one note line. Reference-style links,
-// images, escaped labels, code spans and link titles are outside this subset.
-fn markdown_destinations(mut rest: &str) -> impl Iterator<Item = &str> {
+fn markdown_line_destinations(note: &str, line: usize) -> Option<Vec<&str>> {
+    let mut fence = None;
+    let mut commented = false;
+    for (index, text) in note.lines().take(line + 1).enumerate() {
+        let marker = markdown_fence(text);
+        if let Some((open, length)) = fence {
+            if marker.is_some_and(|(byte, count, tail)| {
+                byte == open && count >= length && tail.trim().is_empty()
+            }) {
+                fence = None;
+            }
+            continue;
+        }
+        if !commented {
+            if let Some((byte, count, tail)) = marker {
+                if byte != b'`' || !tail.contains('`') {
+                    fence = Some((byte, count));
+                    continue;
+                }
+            }
+        }
+        let links = markdown_destinations(text, &mut commented);
+        if index == line {
+            return Some(links.collect());
+        }
+        // Scan preceding lines only to track whether a comment is still open.
+        links.for_each(drop);
+    }
+    None
+}
+
+fn markdown_fence(line: &str) -> Option<(u8, usize, &str)> {
+    let text = line.trim_start_matches(' ');
+    let byte = *text.as_bytes().first()?;
+    if line.len() - text.len() > 3 || !matches!(byte, b'`' | b'~') {
+        return None;
+    }
+    let count = text
+        .bytes()
+        .take_while(|&candidate| candidate == byte)
+        .count();
+    (count >= 3).then(|| (byte, count, &text[count..]))
+}
+
+// Recognize bare inline destinations in prose. Reference-style links, images,
+// escaped labels, code spans and link titles are outside this subset.
+fn markdown_destinations<'note, 'state>(
+    mut rest: &'note str,
+    commented: &'state mut bool,
+) -> impl Iterator<Item = &'note str> + 'state
+where
+    'note: 'state,
+{
     std::iter::from_fn(move || loop {
-        let start = rest.find(['[', '`', '\\'])?;
+        if *commented {
+            let (_, after) = rest.split_once("-->")?;
+            *commented = false;
+            rest = after;
+        }
+        let start = rest.find(['[', '`', '\\', '<'])?;
         let (prefix, marker) = rest.split_at(start);
         rest = &marker[1..];
         match marker.as_bytes()[0] {
+            b'<' => {
+                if let Some(after) = marker.strip_prefix("<!--") {
+                    *commented = true;
+                    rest = after;
+                }
+            }
             b'\\' => {
                 rest = rest
                     .char_indices()
@@ -621,21 +715,20 @@ fn markdown_destinations(mut rest: &str) -> impl Iterator<Item = &str> {
                     .map_or("", |(index, _)| &body[index + count..]);
             }
             b'[' => {
-                let end = rest.find(['[', ']'])?;
+                let end = rest.find(['[', ']', '<', '`', '\\'])?;
                 if rest.as_bytes()[end] == b'[' {
-                    rest = rest[end..].split_once(']').map_or("", |(_, after)| after);
+                    rest = &rest[end + 1..];
                     continue;
                 }
-                if end == 0
-                    || prefix.ends_with('!')
-                    || rest[..end].contains('\\')
-                    || !rest[end..].starts_with("](")
-                {
+                if end == 0 || prefix.ends_with('!') || !rest[end..].starts_with("](") {
                     continue;
                 }
                 let Some((destination, after)) = rest[end + 2..].split_once(')') else {
                     continue;
                 };
+                if destination.contains("<!--") {
+                    continue;
+                }
                 rest = after;
                 return Some(destination);
             }
