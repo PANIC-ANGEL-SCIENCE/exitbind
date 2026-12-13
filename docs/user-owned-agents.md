@@ -100,10 +100,18 @@ requirements. The optional source line is an owner-maintained navigation hint,
 not a verified excerpt or a second approval.
 
 To connect an accepted decision to a regression, put a relative Markdown test
-link on its cited line, such as `[Reject a repeated prompt](../tests/flow.py#L42)`.
-Use a bare relative path and optionally a single `#L` line number in ordinary
-note prose. Links in HTML comments or top-level backtick and tilde fences are
-ignored. The Lead and Worker receive a `regressionChecks` reference when their
+link in the ordinary prose on its cited line. Put the bracketed label directly
+before the parenthesized destination with no intervening space or line break.
+Use a bare relative path and optionally a single `#L` line number. The example
+shows the two parts separately.
+
+```markdown
+[Reject a repeated prompt]
+(../tests/flow.py#L42)
+```
+
+Links in HTML comments or top-level backtick and tilde fences are ignored.
+The Lead and Worker receive a `regressionChecks` reference when their
 observe scope permits the test and the cited note and test blobs still match
 the local committed HEAD, regardless of uncommitted working-tree content. The
 reference names the test's proven revision. Exitbind can identify a large test
