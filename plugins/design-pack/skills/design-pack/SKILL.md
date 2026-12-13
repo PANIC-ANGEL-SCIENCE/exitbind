@@ -5,26 +5,26 @@ description: "Create and refine deliberate visual work: interfaces, portfolio pr
 
 # Design Pack
 
-Make the work, not a description of good work. Build from the brief, real content and inspected references. Judge at use size. Own routine creative decisions within the user's scope.
+Build from real content and inspected references. Judge at use size; own routine decisions within scope.
 
 ## Choose the route
 
-Read [design judgment](references/design-judgment.md) for a new or rejected direction. First reconcile the [brief](references/briefing.md) and applicable [profile](references/memory.md), including scoped constraints and allowed inputs. Use [Discovery](references/discovery.md) for requested references; missing essential pixels block only dependent work.
+For new or rejected work, read [design judgment](references/design-judgment.md). Reconcile the [brief](references/briefing.md) and scoped [profile](references/memory.md). Use [Discovery](references/discovery.md) for references; missing essential pixels block only dependent work.
 
 - Hero boards and case-study sequences: [portfolio presentation](references/portfolio-presentation.md).
 - Improve an existing product: [product evolution](references/product-evolution.md).
 - UI screens and product flows: [screen production](references/screen-production.md).
 - Other media or a specific craft question: [method index](references/methods.md).
-- Imagery and generated mockups: [Mockup Image](../mockup-image/SKILL.md).
+- [Model Casting](../model-casting/SKILL.md) and [Mockup Image](../mockup-image/SKILL.md).
 
 ## UI constraint: no row-edge state stripe
 
-Do not draw a narrow vertical stripe, border, or accent along a row's edge solely to mark that row as focused, selected, active, or in a particular status. This applies to rows in lists, tables, and ledgers. Preserve accessible keyboard focus, readable selection (such as a full-row fill), and meaningful status text, icons, or badges; those are not prohibited by this rule. In rendered states, check that ordinary table rules are unchanged and that focus and selection are still perceivable without an edge stripe.
+Never mark focus, selection or status with a vertical edge stripe in a list, table or ledger. Preserve ordinary table rules and use visible keyboard focus, row fill, text, icons or badges. Verify rendered focus and selection without the stripe.
 
 ## Work visibly
 
-Explore the uncertain relationship with actual content, then choose, build and inspect. A prompt or checklist is not a composition study. Choose asset-first, composition-first or coupled development according to the uncertainty; precision and reuse call for clean masters, not a universal production order. For connected pages, build the sequence before polishing isolated boards. Honor explicit control silhouettes and naming language at use size.
+Explore with real content, then build and inspect. Let the uncertainty determine asset- or composition-first work. Keep clean masters for precision and reuse, build connected sequences before isolated boards, and honor requested control silhouettes and names.
 
-Compare thumbnail impact, use-size reading and source detail with the relevant benchmark pixels. Correctness does not close a craft rejection. If expression, hierarchy or the organizing idea still misses the brief, keep it in rework even when states and geometry are correct. Use [validation](references/validation.md) for evidence and [Exitbind](references/exitbind.md) for governed work.
+Compare thumbnail, use-size and detail with benchmark pixels. Correct geometry cannot close a craft rejection: rework a missed idea, hierarchy or expression. See [validation](references/validation.md) and [Exitbind](references/exitbind.md).
 
-Refine normal first drafts privately; only explicit untouched trials use [first pass](references/first-pass.md). No palette, font, composition, medium or fixed study count is universal. Preserve accessibility, truthful states, approved identity and required rights notices. Private sources and filled evidence stay outside this pack. Structural checks and a version bump prove neither aesthetics nor owner acceptance.
+Refine privately unless running an explicit untouched [first pass](references/first-pass.md). No universal palette, font, layout, medium or study count. Preserve accessibility, truthful states, identity and rights. Keep private sources and filled evidence out. Structural checks do not prove craft or owner acceptance.

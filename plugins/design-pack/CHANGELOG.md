@@ -7,9 +7,11 @@ publication, host activation, visual improvement or user acceptance. Each entry
 retains the limits stated when it was written. Current methods live in the
 linked skills and references; historical notes do not replace them.
 
-## 0.7.28
+## 0.7.29
 
 Add a selectable existing-product improvement method, lightweight private worksheet and evaluation briefs. Separate fresh evidence, preserved behavior and craft review; coordinate only independent work. These are guidance and distribution changes, not a demonstrated behavior or quality gain.
+
+Add Model Casting for multi-portrait projects: a shared capture contract, stable candidate decisions, explicit recast/retake semantics, and approved-master handoff. Candidate source only; no production visual or activation claim.
 
 ## 0.7.27
 
