@@ -7,7 +7,7 @@ use crate::{config::Loaded, evidence::hash};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
-    cell::Cell,
+    cell::{Cell, OnceCell},
     collections::{BTreeMap, BTreeSet},
     path::Path,
 };
@@ -290,6 +290,7 @@ struct Git<'a> {
     attempts: Cell<usize>,
     bytes: Cell<u64>,
     bounded: Cell<bool>,
+    head: OnceCell<Option<String>>,
 }
 
 impl<'a> Git<'a> {
@@ -299,6 +300,7 @@ impl<'a> Git<'a> {
             attempts: Cell::new(0),
             bytes: Cell::new(0),
             bounded: Cell::new(false),
+            head: OnceCell::new(),
         };
         let top = git.read(&["rev-parse", "--show-toplevel"], 4096)?;
         if root.to_str()? != top.strip_suffix('\n')? {
@@ -347,6 +349,16 @@ impl<'a> Git<'a> {
                     128,
                 )
                 .is_some_and(|text| text.strip_suffix('\n') == Some(revision))
+    }
+
+    fn head(&self) -> Option<&str> {
+        self.head
+            .get_or_init(|| {
+                let value = self.read(&["rev-parse", "--verify", "HEAD^{commit}"], 128)?;
+                let revision = value.strip_suffix('\n')?;
+                self.commit(revision).then(|| revision.to_owned())
+            })
+            .as_deref()
     }
 
     fn blob_id(&self, revision: &str, file: &str) -> Option<String> {
@@ -457,6 +469,10 @@ fn literal(path: &str) -> String {
 }
 
 fn topic_view(topic: &Topic, scope: &Scope<'_>, git: Option<&Git<'_>>) -> Value {
+    let mut linked_checks = LinkedChecks {
+        remaining_lookups: CHECK_FILES,
+        current_files: Vec::new(),
+    };
     let decisions = topic
         .decisions
         .iter()
@@ -465,16 +481,23 @@ fn topic_view(topic: &Topic, scope: &Scope<'_>, git: Option<&Git<'_>>) -> Value 
             if !scope.permits(&source.path) {
                 return None;
             }
-            let anchor = git
+            let provenance = git
                 .filter(|git| git.commit(&source.commit))
-                .and_then(|git| git.path_anchor(&source.commit, &source.path));
-            Some(match anchor {
-                Some(anchor) => {
+                .and_then(|git| Some((git, git.path_anchor(&source.commit, &source.path)?)));
+            Some(match provenance {
+                Some((git, anchor)) => {
                     let mut value = json!(decision);
                     value["source"] =
                         json!({"file":source.path,"commit":anchor["commit"],"blob":anchor["blob"]});
                     if let Some(line) = source.line {
                         value["source"]["line"] = json!(line);
+                    }
+                    if matches!(decision.state, DecisionState::Accepted) {
+                        if let Some(checks) =
+                            regression_checks(git, scope, source, &anchor, &mut linked_checks)
+                        {
+                            value["regressionChecks"] = checks;
+                        }
                     }
                     value
                 }
@@ -495,9 +518,167 @@ fn topic_view(topic: &Topic, scope: &Scope<'_>, git: Option<&Git<'_>>) -> Value 
         .collect();
     let clues = git.map_or_else(
         || json!({"state":"unavailable","reason":"local history cannot establish path revisions"}),
-        |git| source_clues(git, scope, &topic.companions, &keywords),
+        |git| source_clues(git, scope, &topic.companions, &keywords, &linked_checks),
     );
     json!({"id":topic.id,"decisions":decisions,"sourceClues":clues})
+}
+
+struct LinkedChecks {
+    remaining_lookups: usize,
+    current_files: Vec<String>,
+}
+
+fn regression_checks(
+    git: &Git<'_>,
+    scope: &Scope<'_>,
+    source: &Source,
+    anchor: &Value,
+    budget: &mut LinkedChecks,
+) -> Option<Value> {
+    if !(source.path.ends_with(".md") || source.path.ends_with(".markdown")) {
+        return None;
+    }
+    let line = source.line?.checked_sub(1)? as usize;
+    let note_blob = anchor["blob"].as_str()?;
+    let note = git.blob(note_blob)?;
+    let mut seen = BTreeSet::new();
+    let mut links = markdown_destinations(note.lines().nth(line)?)
+        .filter_map(|destination| check_destination(&source.path, destination))
+        .filter(|(file, _)| scope.permits(file))
+        .filter(|link| seen.insert(link.clone()))
+        .take(budget.remaining_lookups + 1)
+        .peekable();
+    links.peek()?;
+
+    // Compare committed bytes by metadata. The target can be large, and
+    // reading its content here would compete with the ordinary clue budget.
+    let head = git
+        .head()
+        .filter(|head| git.blob_id(head, &source.path).as_deref() == Some(note_blob));
+    let mut references = Vec::new();
+    let mut incomplete = false;
+    for (file, line) in links {
+        if budget.remaining_lookups == 0 {
+            incomplete = true;
+            break;
+        }
+        budget.remaining_lookups -= 1;
+        let current = head.and_then(|head| {
+            let recorded = git.path_anchor(&source.commit, &file)?;
+            let current_blob = git.blob_id(head, &file)?;
+            (recorded["blob"] == current_blob).then_some(recorded)
+        });
+        if let Some(current) = current {
+            budget.current_files.push(file.clone());
+            // Work transport reserves the generic path key. Use the same
+            // file/commit/blob shape as the decision's own source.
+            let mut reference =
+                json!({"file":file,"commit":current["commit"],"blob":current["blob"]});
+            if let Some(line) = line {
+                reference["line"] = json!(line);
+            }
+            references.push(reference);
+        } else {
+            incomplete = true;
+        }
+    }
+    let state = if references.is_empty() {
+        "unavailable"
+    } else if incomplete {
+        "partial"
+    } else {
+        "current"
+    };
+    Some(json!({"state":state,"references":references}))
+}
+
+// Recognize bare inline destinations on one note line. Reference-style links,
+// images, escaped labels, code spans and link titles are outside this subset.
+fn markdown_destinations(mut rest: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || loop {
+        let start = rest.find(['[', '`', '\\'])?;
+        let (prefix, marker) = rest.split_at(start);
+        rest = &marker[1..];
+        match marker.as_bytes()[0] {
+            b'\\' => {
+                rest = rest
+                    .char_indices()
+                    .nth(1)
+                    .map_or("", |(index, _)| &rest[index..])
+            }
+            b'`' => {
+                let count = marker.bytes().take_while(|&byte| byte == b'`').count();
+                let body = &marker[count..];
+                rest = body
+                    .match_indices(&marker[..count])
+                    .find(|&(index, _)| {
+                        body.as_bytes().get(index + count) != Some(&b'`')
+                            && index
+                                .checked_sub(1)
+                                .and_then(|previous| body.as_bytes().get(previous))
+                                != Some(&b'`')
+                    })
+                    .map_or("", |(index, _)| &body[index + count..]);
+            }
+            b'[' => {
+                let end = rest.find(['[', ']'])?;
+                if rest.as_bytes()[end] == b'[' {
+                    rest = rest[end..].split_once(']').map_or("", |(_, after)| after);
+                    continue;
+                }
+                if end == 0
+                    || prefix.ends_with('!')
+                    || rest[..end].contains('\\')
+                    || !rest[end..].starts_with("](")
+                {
+                    continue;
+                }
+                let Some((destination, after)) = rest[end + 2..].split_once(')') else {
+                    continue;
+                };
+                rest = after;
+                return Some(destination);
+            }
+            _ => unreachable!(),
+        }
+    })
+}
+
+fn check_destination(source: &str, destination: &str) -> Option<(String, Option<u32>)> {
+    let (target, line) = if let Some((target, fragment)) = destination.split_once('#') {
+        let digits = fragment.strip_prefix('L')?;
+        if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        let line = digits.parse::<u32>().ok()?;
+        if !(1..=1_000_000).contains(&line) {
+            return None;
+        }
+        (target, Some(line))
+    } else {
+        (destination, None)
+    };
+    if target
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || "%?<>():\\".contains(c))
+    {
+        return None;
+    }
+    let mut components: Vec<_> = source
+        .rsplit_once('/')
+        .map_or_else(Vec::new, |(parent, _)| parent.split('/').collect());
+    for part in target.split('/') {
+        match part {
+            "" => return None,
+            "." => continue,
+            ".." => {
+                components.pop()?;
+            }
+            normal => components.push(normal),
+        }
+    }
+    let file = components.join("/");
+    test_path(&file).then_some((file, line))
 }
 
 fn score(text: &str, keywords: &BTreeSet<String>) -> usize {
@@ -509,6 +690,7 @@ fn source_clues(
     scope: &Scope<'_>,
     companions: &[Companion],
     keywords: &BTreeSet<String>,
+    linked_checks: &LinkedChecks,
 ) -> Value {
     let mut shared_counts = BTreeMap::<String, usize>::new();
     let pathspecs = scope.git_paths();
@@ -640,20 +822,25 @@ fn source_clues(
             details
         })
         .collect::<Vec<_>>();
-    let checks = focused_checks(git, scope, keywords);
+    let checks = focused_checks(git, scope, keywords, &linked_checks.current_files);
     json!({"state":"current","coverage":if partial || git.bounded.get() {"partial"} else {"bounded"},
            "companions":revisions,"overlap":overlap,"focusedChecks":checks,
            "meaning":"source clues for inspection; matching paths do not establish behavior or a passed check"})
 }
 
-fn focused_checks(git: &Git<'_>, scope: &Scope<'_>, keywords: &BTreeSet<String>) -> Value {
-    let Some(head) = git.read(&["rev-parse", "--verify", "HEAD^{commit}"], 128) else {
+fn focused_checks(
+    git: &Git<'_>,
+    scope: &Scope<'_>,
+    keywords: &BTreeSet<String>,
+    already_linked: &[String],
+) -> Value {
+    let limit = CHECK_FILES.saturating_sub(already_linked.len());
+    if limit == 0 {
+        return check_projection(Vec::new());
+    }
+    let Some(head) = git.head() else {
         return json!({"state":"unavailable"});
     };
-    let head = head.trim_end_matches('\n');
-    if !git.commit(head) {
-        return json!({"state":"unavailable"});
-    }
     let scopes = scope.git_paths();
     if scopes.is_empty() {
         return json!({"state":"unavailable"});
@@ -665,7 +852,11 @@ fn focused_checks(git: &Git<'_>, scope: &Scope<'_>, keywords: &BTreeSet<String>)
     };
     let mut candidates = listed
         .split_terminator('\0')
-        .filter(|name| scope.permits(name) && test_path(name))
+        .filter(|name| {
+            scope.permits(name)
+                && test_path(name)
+                && !already_linked.iter().any(|linked| linked == name)
+        })
         .collect::<Vec<_>>();
     candidates.sort_by_key(|name| (std::cmp::Reverse(score(name, keywords)), *name));
     let mut paths = candidates
@@ -684,7 +875,7 @@ fn focused_checks(git: &Git<'_>, scope: &Scope<'_>, keywords: &BTreeSet<String>)
     paths.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(b.1)));
     let references = paths
         .into_iter()
-        .take(CHECK_FILES)
+        .take(limit)
         .filter_map(|(_, file, _)| git.path_anchor(head, file))
         .collect();
     check_projection(references)

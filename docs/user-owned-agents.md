@@ -99,6 +99,17 @@ a decision, update the current entry and reference and preserve the independent
 requirements. The optional source line is an owner-maintained navigation hint,
 not a verified excerpt or a second approval.
 
+To connect an accepted decision to a regression, put a relative Markdown test
+link on its cited line, such as `[Reject a repeated prompt](../tests/flow.py#L42)`.
+Use a bare relative path and optionally a single `#L` line number. The Lead
+and Worker receive a `regressionChecks` reference when their observe scope
+permits the test and the cited note and test blobs still match the local
+committed HEAD, regardless of uncommitted working-tree content. The reference
+names the test's proven revision. Exitbind can identify a large test this way
+using metadata alone. Changed or unavailable in-scope evidence is marked as
+incomplete, and only current references are included. These links share the
+bounded budget with the general test search.
+
 Commit references identify exact regular repository files, including documents
 too large to load as a whole. Decision sources show a path-proven revision
 of the same blob rather than exposing an unrelated nominal commit. A shallow

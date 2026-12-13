@@ -91,6 +91,252 @@ fn decision(id: &str, state: &str, change: &str, path: &str, revision: &str) -> 
 }
 
 #[test]
+fn accepted_rule_and_exception_deliver_revision_bound_regressions() {
+    let root = support::temp("decision regression links");
+    support::git_topology::repository(&root);
+    for dir in ["docs", "src", "tests", "private/tests"] {
+        fs::create_dir_all(root.join(dir)).unwrap();
+    }
+    let rule = "docs/pairing.md";
+    let exception = "docs/retry.md";
+    let pairing_check = "tests/ambiguity-retry.test.js";
+    let retry_check = "tests/layout.test.js";
+    fs::write(
+        root.join(rule),
+        "Keep ambiguous inputs waiting. [Choice regression](../tests/ambiguity-retry.test.js#L2)\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join(exception),
+        concat!(
+            "Retry the retained input using the chosen profile. ",
+            "[Explicit retry regression](../tests/layout.test.js#L1001) ",
+            "[PRIVATE_CHECK_LABEL](../private/tests/PRIVATE_CHECK_FILE.py) ",
+            "[invalid](../tests/invalid.test.js#L1-L2) ",
+            "[escaping](../../tests/invalid.test.js) ",
+            "[remote](https://example.invalid/tests/invalid.test.js) ",
+            "[encoded](../tests/%69nvalid.test.js) ",
+            "[query](../tests/invalid.test.js?query) ",
+            "![image](../tests/invalid.test.js) ",
+            "\\[escaped](../tests/invalid.test.js) ",
+            "[outer [nested](../tests/invalid.test.js)](../tests/invalid.test.js) ",
+            "`[code](../tests/invalid.test.js)` ",
+            "``Inline `[code](../tests/invalid.test.js)` rest`` ",
+            "[non-test](../src/profile.js)\n"
+        ),
+    )
+    .unwrap();
+    fs::write(root.join("src/profile.js"), "export const profile = {};\n").unwrap();
+    fs::write(
+        root.join(pairing_check),
+        "// fresh input\n// chooser and persisted-state assertions\n",
+    )
+    .unwrap();
+    let filler = "// unrelated layout assertions and comments\n".repeat(1000);
+    assert!(filler.len() > 24 * 1024);
+    fs::write(
+        root.join(retry_check),
+        format!("{filler}// explicit retry must not ask a second time\n"),
+    )
+    .unwrap();
+    fs::write(root.join("tests/invalid.test.js"), "// unrelated\n").unwrap();
+    for index in 0..30 {
+        fs::write(
+            root.join(format!("tests/retry-{index:02}.test.js")),
+            "// nearby retry smoke that accepts a prompt\n",
+        )
+        .unwrap();
+    }
+    fs::write(
+        root.join("private/tests/PRIVATE_CHECK_FILE.py"),
+        "PRIVATE_CHECK_CONTENT",
+    )
+    .unwrap();
+    let approved = commit(
+        &root,
+        &["docs", "src", "tests"],
+        "Approved pairing behavior",
+    );
+    let private = commit(&root, &["private"], "Independent local artifact");
+    let pairing_blob = git(
+        &root,
+        &["rev-parse", &format!("{approved}:{pairing_check}")],
+    );
+    let retry_blob = git(&root, &["rev-parse", &format!("{approved}:{retry_check}")]);
+
+    let ask = "Make retry from detail work like retry in Settings";
+    cli(
+        &root,
+        &[
+            "setup",
+            "--mode",
+            "portable",
+            "--root",
+            ".",
+            "--scope",
+            "lead,worker,reviewer",
+            "--observe",
+            "docs,src,tests",
+            "--write",
+            "src",
+            "--commands",
+            "test -s src/profile.js",
+            "--goal",
+            ask,
+            "--check-command",
+            "test -s src/profile.js",
+            "--review-policy",
+            "required",
+            "--skip-skills",
+            "--apply",
+            "--json",
+        ],
+    );
+    let mut config: Value =
+        serde_json::from_slice(&fs::read(root.join("exitbind.json")).unwrap()).unwrap();
+    config["project"]["productContext"] = json!({"sourcePath":REGISTRY});
+    write_json(&root, "exitbind.json", &config);
+    let mut registry = json!({"version":1,"topics":[{
+        "id":"pairing","keywords":["retry"],"decisions":[
+            decision("choice-rule", "accepted", "Require a choice on fresh ambiguity.", rule, &approved),
+            decision("retry-exception", "accepted", "Reuse the chosen profile for deliberate retry.", exception, &approved)
+        ]
+    }]});
+    let choices = &mut registry["topics"][0]["decisions"];
+    choices[0]["source"]["line"] = json!(1);
+    choices[1]["source"]["line"] = json!(1);
+    write_json(&root, REGISTRY, &registry);
+
+    let lead = cli(&root, &["project", "context", "--task", ask, "--json"]);
+    let context = &lead["productContext"];
+    assert_eq!(context["state"], "current", "{context}");
+    let topic = &context["topics"][0];
+    let expected_checks = json!([
+        {"state":"current","references":[{"file":pairing_check,"commit":approved,"blob":pairing_blob,"line":2}]},
+        {"state":"current","references":[{"file":retry_check,"commit":approved,"blob":retry_blob,"line":1001}]}
+    ]);
+    let actual = |view: &Value| {
+        view["topics"][0]["decisions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|choice| choice["regressionChecks"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(json!(actual(context)), expected_checks, "{context}");
+    let clues = topic["sourceClues"]["focusedChecks"]["paths"]
+        .as_array()
+        .unwrap();
+    assert_eq!(clues.len(), 3);
+    assert!(!clues.contains(&json!(retry_check)));
+    assert!(!clues.contains(&json!(pairing_check)));
+    assert!(context.to_string().len() <= 4096);
+    assert!(!context.to_string().contains(&private));
+    assert!(!context.to_string().contains("PRIVATE_CHECK"));
+
+    let start = cli(
+        &root,
+        &[
+            "work",
+            "begin",
+            "change",
+            "--goal",
+            ask,
+            "--check-command",
+            "test -s src/profile.js",
+            "--review-policy",
+            "required",
+            "--standalone",
+            "--detail",
+        ],
+    );
+    assert_eq!(start["recipientContext"]["productContext"], *context);
+    let work = start["work"].as_str().unwrap();
+    let scope = start["actionForms"]["choices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|choice| choice["label"] == "scoped")
+        .unwrap();
+    let scoped = scope["command"]["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .skip(1)
+        .map(|arg| {
+            arg.as_str()
+                .unwrap()
+                .replace("<REASON>", "Scoped profile pairing")
+        })
+        .collect::<Vec<_>>();
+    let assigned = call(
+        &root,
+        &scoped,
+        Some("Apply the request to the second entry point."),
+    );
+    assert_eq!(assigned["effect"], "recorded", "{assigned}");
+    let worker = cli(&root, &["work", "detail", work, "--json"]);
+    assert_eq!(worker["recipient"]["role"], "worker", "{worker}");
+    assert_eq!(worker["recipientContext"]["productContext"], *context);
+    if assigned["currentDelivery"]["requiredContentComplete"] == true {
+        assert_eq!(
+            assigned["currentDelivery"]["instructions"]["productContext"],
+            *context
+        );
+    }
+
+    // Changing a test in Git removes its current reference on resume, while
+    // the separate ambiguity rule and its check are still current.
+    fs::write(root.join(retry_check), "// different committed behavior\n").unwrap();
+    commit(
+        &root,
+        &["tests/layout.test.js"],
+        "Change the linked retry test",
+    );
+    let resumed = cli(&root, &["work", "resume", "--json"]);
+    assert_eq!(resumed["work"], work, "{resumed}");
+    let worker = cli(&root, &["work", "detail", work, "--json"]);
+    let current = &worker["recipientContext"]["productContext"];
+    assert_eq!(actual(current)[0], expected_checks[0]);
+    assert_eq!(
+        actual(current)[1],
+        json!({"state":"unavailable","references":[]})
+    );
+    assert_ne!(current["selectionSha256"], context["selectionSha256"]);
+
+    // A changed decision note must not keep presenting a still-identical test
+    // as the current regression for that decision.
+    fs::write(root.join(rule), "Hold this decision for revision.\n").unwrap();
+    commit(&root, &[rule], "Change the approved pairing note");
+    let lead = cli(&root, &["project", "context", "--task", ask, "--json"]);
+    assert_eq!(
+        actual(&lead["productContext"])[0],
+        json!({"state":"unavailable","references":[]})
+    );
+
+    config["agents"]["lead"]["observe"] = json!(["docs", "src", pairing_check]);
+    write_json(&root, "exitbind.json", &config);
+    let lead = cli(&root, &["project", "context", "--task", ask, "--json"]);
+    assert!(actual(&lead["productContext"])[1].is_null());
+    assert!(!lead.to_string().contains(retry_check));
+    registry["topics"][0]["decisions"][0]["state"] = json!("superseded");
+    write_json(&root, REGISTRY, &registry);
+    let lead = cli(&root, &["project", "context", "--task", ask, "--json"]);
+    assert!(actual(&lead["productContext"])[0].is_null());
+    let unrelated = cli(
+        &root,
+        &[
+            "project",
+            "context",
+            "--task",
+            "Shorten the label",
+            "--json",
+        ],
+    );
+    assert!(unrelated.get("productContext").is_none());
+}
+
+#[test]
 fn current_product_decisions_and_companion_checks_reach_the_assigned_worker() {
     let root = support::temp("scoped product context");
     support::git_topology::repository(&root);
