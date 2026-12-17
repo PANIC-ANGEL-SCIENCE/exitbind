@@ -49,7 +49,7 @@ fn begin(root: &Path, goal: &str) -> Value {
     )
 }
 
-fn ledgers(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+fn run_files(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let mut entries = fs::read_dir(root.join(".exitbind/runs"))
         .unwrap()
         .map(|entry| {
@@ -60,6 +60,19 @@ fn ledgers(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
         .collect::<Vec<_>>();
     entries.sort();
     entries
+}
+
+fn assert_plain_work_files(root: &Path, work: &str, files: &[(PathBuf, Vec<u8>)]) {
+    let token = work.strip_prefix("smw_").unwrap();
+    let runs = root.join(".exitbind/runs");
+    let expected = [
+        ".jsonl",
+        ".no-native-admission.commit",
+        ".no-native-admission.json",
+    ]
+    .map(|suffix| runs.join(format!("work-{token}{suffix}")));
+    let paths: Vec<_> = files.iter().map(|(path, _)| path.clone()).collect();
+    assert_eq!(paths, expected);
 }
 
 fn focus_file(root: &Path) -> PathBuf {
@@ -245,7 +258,7 @@ fn begin_selects_new_work_and_older_running_work_stays_history() {
     assert_eq!(started["focus"]["updated"], true);
     assert_eq!(started["focus"]["authority"], "none");
     let current = started["work"].as_str().unwrap().to_owned();
-    let before = ledgers(&root);
+    let before = run_files(&root);
 
     let output = call(&root, &["work", "resume"]);
     assert!(output.status.success(), "{output:?}");
@@ -302,7 +315,7 @@ fn begin_selects_new_work_and_older_running_work_stays_history() {
     let refocused = ok(&root, &["work", "focus", &old]);
     assert_eq!(refocused["effect"], "focus-only");
     assert_eq!(ok(&root, &["work", "resume"])["work"], old.as_str());
-    assert_eq!(ledgers(&root), before);
+    assert_eq!(run_files(&root), before);
     fs::remove_dir_all(&root).unwrap();
 }
 
@@ -317,7 +330,7 @@ fn focus_on_non_running_work_reports_no_current_work() {
         format!(r#"{{"version":1,"work":"{gone}","authority":"none"}}"#),
     )
     .unwrap();
-    let before = ledgers(&root);
+    let before = run_files(&root);
     let entry = ok(&root, &["work", "resume"]);
     assert_eq!(entry["status"], "none");
     assert_eq!(entry["reason"]["code"], "no_current_work");
@@ -325,7 +338,7 @@ fn focus_on_non_running_work_reports_no_current_work() {
     assert_eq!(entry["history"]["running"], 2);
     assert!(entry.get("work").is_none());
     assert!(!call(&root, &["work", "focus", &gone]).status.success());
-    assert_eq!(ledgers(&root), before);
+    assert_eq!(run_files(&root), before);
     fs::remove_dir_all(&root).unwrap();
 }
 
@@ -437,7 +450,7 @@ fn failed_focus_update_reports_the_committed_work_and_recovery() {
     assert_eq!(started["focus"]["command"][2], "focus");
     assert_eq!(started["focus"]["command"][3], work);
     assert!(call(&root, &["work", "next", work]).status.success());
-    assert_eq!(ledgers(&root).len(), 1);
+    assert_plain_work_files(&root, work, &run_files(&root));
 
     // Resume selects nothing, and the recovery says why until the path is fixed.
     assert_eq!(
@@ -471,9 +484,9 @@ fn begin_accepts_redundant_json_and_rejects_unknown_options_before_mutation() {
     );
     assert!(started.status.success(), "{started:?}");
     let value: Value = serde_json::from_slice(&started.stdout).unwrap();
-    assert!(value["work"].as_str().is_some());
-    let before = ledgers(&root);
-    assert_eq!(before.len(), 1);
+    let work = value["work"].as_str().unwrap();
+    let before = run_files(&root);
+    assert_plain_work_files(&root, work, &before);
     let focus_before = fs::read(focus_file(&root)).unwrap();
 
     let rejected = call(
@@ -491,7 +504,7 @@ fn begin_accepts_redundant_json_and_rejects_unknown_options_before_mutation() {
     );
     assert!(!rejected.status.success(), "{rejected:?}");
     assert!(String::from_utf8_lossy(&rejected.stderr).contains("--unrecognized"));
-    assert_eq!(ledgers(&root), before);
+    assert_eq!(run_files(&root), before);
     assert_eq!(fs::read(focus_file(&root)).unwrap(), focus_before);
     fs::remove_dir_all(&root).unwrap();
 }
