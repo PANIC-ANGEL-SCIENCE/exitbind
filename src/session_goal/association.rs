@@ -50,7 +50,7 @@ mod tests;
 pub(crate) use admission::{admit, link_session, prepare};
 pub(super) use companion::validate_companion;
 pub(crate) use companion::{
-    read_private_companion, write_private_companion, PrivateCompanionWrite,
+    read_private_companion, write_no_admission, write_private_companion, PrivateCompanionWrite,
 };
 pub(crate) use context::{
     classify_replacement_scope, context_for_work, context_for_work_readonly,

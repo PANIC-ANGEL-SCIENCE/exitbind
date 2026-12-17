@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.31.34
+
+Release: https://github.com/PANIC-ANGEL-SCIENCE/exitbind/releases/tag/v0.31.34 — the tag sits on this entry's release commit, and the page lists its assets once they are published.
+
+- Carry approved, decision-linked regression checks into the worker's first assignment. Preserve those decisions when optional guidance reaches its size limit.
+- Keep an ordinary native Work bound to its recorded assignment when host session selectors disagree and committed start evidence establishes that the Work began without a Goal. Older starts without that evidence and Goal-bound Work retain the conservative refusal.
+- Recover named native Goals with explicitly selected, current Source Work under version-2 recovery. Owner requirement coverage and a separately checked and reviewed Source integration are both required. Use a compatible reader for the new named recovery records and for later writes to the Goal.
+
 ## 0.31.33
 
 Release: https://github.com/PANIC-ANGEL-SCIENCE/exitbind/releases/tag/v0.31.33 — the tag sits on this entry's release commit, and the page lists its assets once they are published.

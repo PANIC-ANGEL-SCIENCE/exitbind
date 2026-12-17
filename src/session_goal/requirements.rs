@@ -35,6 +35,19 @@ pub(crate) fn named(record: &Value) -> bool {
     record["continuation"]["kind"] == "goal_requirements"
 }
 
+/// Validate named recovery without importing evidence from another project.
+pub(super) fn validate_named_record(record: &Value) -> Result<(), String> {
+    Goal::read(record).map(|_| ())
+}
+
+pub(super) fn validate_named_owner(loaded: &Loaded, record: &Value) -> Result<(), String> {
+    let goal = Goal::read(record)?;
+    if effective_identity(loaded, record, &goal)? != identity(loaded)? {
+        return Err("named goal belongs to another project".into());
+    }
+    Ok(())
+}
+
 /// The current recorded source snapshots, including the Goal's own source.
 /// Historical requirement references remain in the journal, not this list.
 pub(super) fn recorded_sources(record: &Value) -> Result<Vec<(String, String, String)>, String> {

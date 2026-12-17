@@ -1,5 +1,5 @@
 // Recovers owner-bound native Goals with unresolved journey state.
-// Refuses this route for named-requirement Goals; see `src/session_goal.rs`.
+// Refuses incompatible named recovery shapes; see `src/session_goal.rs`.
 //! Explicit, owner-bound recovery for a native Goal whose retained journey
 //! contains members from a separately configured Source project.
 
@@ -164,12 +164,81 @@ fn named_goal(record: &Value) -> bool {
     super::requirements::named(record)
 }
 
+/// Historical incompatible combinations stay readable, but never become
+/// recovery authority or get appended by a new named transition.
+pub(super) fn validate_named_compatibility(record: &Value) -> Result<(), String> {
+    if !named_goal(record) {
+        return Ok(());
+    }
+    super::requirements::validate_named_record(record)?;
+    if let Some(state) = validated_state(record)? {
+        if state.version != GROUP_VERSION
+            || state
+                .decisions()
+                .any(|decision| !decision.historical_fixtures.is_empty())
+            || record.get(retirement::FIELD).is_some()
+            || super::owner_correction::uncredited_binding(record)?.is_some()
+        {
+            return Err("named-requirement Goals require v2 recovery without historical or retirement selections".into());
+        }
+    }
+    Ok(())
+}
+
+/// Read the selected endpoint under its own exact configuration.  The
+/// returned digest binds preview to the accepted ledger actually inspected.
+fn current_named_source(
+    selected: &Loaded,
+    member: &super::journey::Member,
+) -> Result<String, String> {
+    let work = super::journey::accepted_endpoint_for_recovery(selected, member)?
+        .ok_or("named Goal recovery requires a currently accepted Source member")?;
+    let evidence = crate::run::result_ref_evidence(selected, &work)?
+        .ok_or("named Goal recovery Source evidence is unavailable")?;
+    if !evidence.accepted
+        || !evidence.artifact_current
+        || evidence.drift.is_some()
+        || evidence.inputs_current != Some(true)
+    {
+        return Err("named Goal recovery requires current accepted Source evidence".into());
+    }
+    let ledger = crate::work::resolve(selected, &work)?;
+    let (_, events, bytes) = crate::run::ledger::load(selected, &ledger)?;
+    let state = crate::run::state::reduce(&events)?;
+    let exit = crate::run::gate::exit::ExitState::reduce_with_artifact(&state, Some(true))?;
+    let passing_check = exit.assessment.targets.iter().find(|target| {
+        !target.is_preservation()
+            && target.status == crate::run::gate::exit::CheckTargetStatus::Passed
+    });
+    if exit.status != "accepted"
+        || !exit.lead_accepted()
+        || !exit.review_required
+        || !exit.reviewer_approved()
+        || exit.assessment.policy.is_none()
+        || exit.assessment.is_blocked()
+        || passing_check.is_none()
+    {
+        return Err("named Goal recovery requires a passing, independently reviewed and accepted Source member".into());
+    }
+    let check_event = passing_check
+        .and_then(|target| target.check_event_sha256.as_deref())
+        .ok_or("named Goal recovery Source check identity is unavailable")?;
+    let checked = crate::run::inspect_event(selected, &ledger, check_event)?;
+    if !checked["evidence"].as_array().is_some_and(|items| {
+        !items.is_empty() && items.iter().all(|item| item["status"] == "verified")
+    }) {
+        return Err("named Goal recovery Source check evidence is unavailable".into());
+    }
+    Ok(hash::value(
+        &json!({"work":work,"ledgerSha256":hash::text(&bytes)}),
+    ))
+}
+
 /// Offer only a read-only preview for one unambiguous foreign Source. The
 /// actual preview and apply routes independently revalidate their inputs.
 pub(crate) fn preview_form(owner_loaded: &Loaded, record: &Value) -> Option<Value> {
     fn candidate(owner_loaded: &Loaded, record: &Value) -> Result<Option<Value>, String> {
-        if named_goal(record) || record["closure"]["closed"] != false || record.get(FIELD).is_some()
-        {
+        if record["closure"]["closed"] != false || record.get(FIELD).is_some() {
             return Ok(None);
         }
         let scope = super::native::scope_readonly(owner_loaded)?;
@@ -209,7 +278,7 @@ pub(crate) fn preview_form(owner_loaded: &Loaded, record: &Value) -> Option<Valu
             endpoint_configs: None,
             retirements: None,
             source_writers_quiesced: false,
-            upsert_group: false,
+            upsert_group: named_goal(record),
             request_id: "preview",
             reason: "preview",
             apply: false,
@@ -261,7 +330,7 @@ pub(crate) fn preview_form(owner_loaded: &Loaded, record: &Value) -> Option<Valu
         }
         let request_id = crate::emitted::slot("REQUEST_ID");
         let reason = crate::emitted::slot("REASON");
-        let route = crate::emitted::Route::new([
+        let mut route = crate::emitted::Route::new([
             "goal",
             "recover",
             "--source-config",
@@ -271,9 +340,11 @@ pub(crate) fn preview_form(owner_loaded: &Loaded, record: &Value) -> Option<Valu
             "--reason",
             reason.as_str(),
             "--json",
-        ])
-        .config(&owner_loaded.path)
-        .within(16 * 1024);
+        ]);
+        if request.upsert_group {
+            route = route.words(["--upsert-group"]);
+        }
+        let route = route.config(&owner_loaded.path).within(16 * 1024);
         if route.argv_value().is_null() {
             return Ok(None);
         }
@@ -304,9 +375,7 @@ fn context_for_decision(
     exact_group: bool,
     owner_binding: Option<&ConfigBinding>,
 ) -> Result<Context, String> {
-    if named_goal(record) {
-        return Err("native Goal recovery cannot be used by a named-requirement Goal".into());
-    }
+    validate_named_compatibility(record)?;
     if record["goalId"].as_str() != Some(active.goal_id.as_str()) {
         return Err(
             "native Goal recovery belongs to a different Goal; refresh the recovery".into(),
@@ -340,6 +409,9 @@ fn context_for_decision(
         })?;
         if config_binding(&current_owner)? != *binding {
             return Err("saved Goal owner configuration changed; preview recovery again".into());
+        }
+        if named_goal(record) {
+            super::requirements::validate_named_owner(&current_owner, record)?;
         }
     }
     let source = crate::config::load(Some(&active.source_config.path)).map_err(|error| {
@@ -406,6 +478,9 @@ fn context_for_decision(
             ));
         }
         super::journey::validate_recovery_endpoint(&endpoint, member)?;
+        if named_goal(record) {
+            current_named_source(&endpoint, member)?;
+        }
         endpoints.insert(member.work.clone(), endpoint);
     }
     let selection = retirement::selected(record, &active)?;
@@ -782,7 +857,17 @@ fn preview_decision(
     access: super::native::Access,
 ) -> Result<(ActiveDecision, String), String> {
     if named_goal(record) {
-        return Err("native Goal recovery does not support named-requirement Goals".into());
+        validate_named_compatibility(record)?;
+        super::requirements::validate_named_owner(owner_loaded, record)?;
+        if !request.upsert_group {
+            return Err("named-requirement Goals require --upsert-group".into());
+        }
+        if !historical_ids(request.historical_fixtures)?.is_empty()
+            || request.retirements.is_some()
+            || super::owner_correction::uncredited_binding(record)?.is_some()
+        {
+            return Err("named Goal recovery cannot select historical, retirement or uncredited owner-correction members".into());
+        }
     }
     if record["closure"]["closed"] == true {
         return Err(
@@ -880,6 +965,7 @@ fn preview_decision(
         .as_ref()
         .ok_or("goal recover requires the fixed native session owner")?;
     let mut source_members = Vec::with_capacity(members.len());
+    let mut named_source_evidence = Vec::new();
     for member in members {
         let path = overrides
             .get(&member.work)
@@ -904,6 +990,9 @@ fn preview_decision(
             ));
         }
         super::journey::validate_recovery_endpoint_with_access(&endpoint, &member, access)?;
+        if named_goal(record) {
+            named_source_evidence.push(current_named_source(&endpoint, &member)?);
+        }
         source_members.push(SourceMember {
             member_sha256: super::journey::member_identity(&member),
             member,
@@ -1016,6 +1105,9 @@ fn preview_decision(
         preview["mode"] = json!("group-upsert");
         preview["ownerConfig"] = json!(owner_config);
     }
+    if named_goal(record) {
+        preview["namedSourceEvidence"] = json!(named_source_evidence);
+    }
     Ok((active, hash::value(&preview)))
 }
 
@@ -1037,16 +1129,12 @@ pub(crate) fn recover(
     }
     if request.apply {
         if let Some(record) = super::with_history(root, |history| {
-            if history.last().is_some_and(named_goal) {
-                return Err(
-                    "native Goal recovery cannot be used by a named-requirement Goal".into(),
-                );
-            }
-            find_replay(
+            find_current_replay(
                 history,
                 request.request_id,
                 &request_sha256,
                 request.current_binding,
+                request.upsert_group,
             )
         })? {
             let historical_selection = record.get(retirement::FIELD).is_some();
@@ -1192,11 +1280,12 @@ fn recover_current(
     }
     let record = super::mutate_history(root, owner_loaded, |history| {
         if request.apply {
-            if let Some(saved) = find_replay(
+            if let Some(saved) = find_current_replay(
                 history,
                 request.request_id,
                 request_sha256,
                 request.current_binding,
+                request.upsert_group,
             )? {
                 return Ok(saved);
             }
@@ -1249,9 +1338,7 @@ fn recover_current(
         if fresh_preview != preview_sha256 || fresh != active || fresh_selection != selection {
             return Err("native Goal recovery preview is stale; request a new preview".into());
         }
-        if named_goal(previous) {
-            return Err("native Goal recovery does not support named-requirement Goals".into());
-        }
+        validate_named_compatibility(previous)?;
         let mut next = previous.clone();
         next.as_object_mut()
             .expect("validated Goal object")
@@ -1350,6 +1437,32 @@ fn retirement_preview(legacy: &str, selection: Option<&retirement::Selection>) -
             )
         },
     )
+}
+
+fn find_current_replay(
+    history: &[Value],
+    request_id: &str,
+    request_sha256: &str,
+    current_binding: Option<&str>,
+    upsert_group: bool,
+) -> Result<Option<Value>, String> {
+    let current = history.last();
+    if let Some(record) = current.filter(|record| named_goal(record)) {
+        validate_named_compatibility(record)?;
+        if !upsert_group {
+            return Err("named-requirement Goals require --upsert-group".into());
+        }
+    }
+    let saved = find_replay(history, request_id, request_sha256, current_binding)?;
+    if let (Some(current), Some(saved)) = (current, saved.as_ref()) {
+        if named_goal(current) && (!named_goal(saved) || current["goalId"] != saved["goalId"]) {
+            return Err("named Goal recovery replay belongs to a different Goal".into());
+        }
+        if named_goal(saved) {
+            validate_named_compatibility(saved)?;
+        }
+    }
+    Ok(saved)
 }
 
 fn find_replay(

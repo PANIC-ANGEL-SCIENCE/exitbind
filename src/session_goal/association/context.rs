@@ -311,6 +311,12 @@ fn context_for_work_with_access(
                         }
                     }
                 }
+                Err(_)
+                    if access == Access::ReadExisting
+                        && conflict_has_no_work_goal(loaded, work).unwrap_or(false) =>
+                {
+                    resolution(WorkContext::NotRequested, None)
+                }
                 Err(_) => resolution(WorkContext::Invalid, None),
             };
         }
@@ -326,6 +332,48 @@ fn context_for_work_with_access(
         Ok((record, _, _)) => resolution(WorkContext::Session(record), None),
         Err(_) => resolution(WorkContext::Invalid, None),
     }
+}
+
+/// Only an exact ordinary Work with no observable Goal relationship can use
+/// the absence projection when both Codex locators disagree. Neither locator
+/// is used to read a Goal, establish an owner, or admit a Work.
+fn conflict_has_no_work_goal(loaded: &crate::config::Loaded, work: &str) -> Result<bool, String> {
+    let ledger = crate::work::resolve(loaded, work)?;
+    let snapshot = crate::run::RunSnapshot::capture(loaded, &ledger)?;
+    let start = snapshot
+        .events()
+        .first()
+        .ok_or("Work start is unavailable")?;
+    if start["action"] != "start"
+        || !start["eventSha256"].as_str().is_some_and(valid_sha)
+        || !start["supersedes"].is_null()
+        || !start["basis"].is_null()
+        || !snapshot.state()["basis"].is_null()
+        || start.get("checkReplacement").is_some()
+        || companion(loaded, work)?.is_some()
+        || !super::companion::has_no_admission(loaded, work)?
+    {
+        return Ok(false);
+    }
+    // A successor can inherit a relationship without its own companion; it
+    // must continue through the existing verified lineage path instead.
+    // Named scope has a separate companion; a basis is also outside this
+    // plain-Work route even when its companion is missing.
+    if read_private_companion(
+        loaded,
+        work,
+        ".named-goal-scope.json",
+        "named Goal scope companion",
+        "named_goal_scope",
+        1,
+        &["scope", "goalId", "projectIdentitySha256"],
+    )?
+    .is_some()
+        || !super::super::native::goal_journals_absent(&loaded.state_root)
+    {
+        return Ok(false);
+    }
+    super::super::native::codex_conflict_without_goals(Access::ReadExisting)
 }
 
 fn resolution(

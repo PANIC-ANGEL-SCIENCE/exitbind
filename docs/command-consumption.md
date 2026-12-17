@@ -187,6 +187,13 @@ current checked and reviewed integration is still required.
 For a Goal with several explicitly selected foreign source groups, add
 `--upsert-group` and the exact canonical absolute `--source-config` path to
 the read-only preview and repeat the emitted apply route.
+For a named-requirement Goal this explicit version-2 route is also required
+for one foreign group; each contributor must already have current passing
+checked evidence, independent review and Lead acceptance. Named recovery
+retains every member and refuses historical, retirement and uncredited
+owner-correction selections. It does not map foreign acceptance to an owner
+requirement. Finish owner mappings before the Source integration freezes the
+shared Goal inputs.
 The exact source project, state, roots and local identity select one group;
 an alias cannot establish a separate group. The complete Goal head binds the
 preview and apply, and same-request replay retains its original binding. Each

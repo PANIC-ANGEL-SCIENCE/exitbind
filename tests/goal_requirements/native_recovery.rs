@@ -3294,11 +3294,393 @@ fn native_recovery_rejects_unsupported_malformed_and_post_apply_named_state() {
         None,
     );
     assert!(!named.status.success());
+    assert!(String::from_utf8_lossy(&named.stderr).contains("named goal record is malformed"));
+}
+
+#[test]
+fn r73_named_recovery_requires_independent_owner_and_source_integrations() {
+    let owner = Project::new("r73-named-owner").with_native_session("r73-named-session");
+    owner.setup();
+    for ((_, text), id) in REQUIREMENTS.iter().zip(["R4", "R5", "R6"]) {
+        owner.value(
+            &[
+                "goal",
+                "require",
+                "--goal-id",
+                "import",
+                "--requirement",
+                id,
+                "--obligation",
+                *text,
+                "--artifact",
+                "request.txt",
+            ],
+            None,
+        );
+    }
+    owner.value(&["goal", "cover", "--goal-id", "import"], None);
+    let mut source = Project::new("r73-named-source");
+    source.native_session = owner.native_session.clone();
+    source.file("check.sh", "set -eu\ntest -f source-input.txt\n");
+    source.file("source-input.txt", "source evidence\n");
+
+    let owner_member = owner.begin_ordinary("Owner fixture", "sh check.sh all", &[]);
+    owner.drive(&owner_member, true);
+    let foreign = source_member(&source);
+    let before = owner.status();
+    assert_eq!(before["journeyMembers"].as_array().unwrap().len(), 2);
     assert_eq!(
-        String::from_utf8_lossy(&named.stderr).trim(),
-        "exitbind: native Goal recovery cannot be used by a named-requirement Goal",
-        "{}{}",
-        String::from_utf8_lossy(&named.stdout),
-        String::from_utf8_lossy(&named.stderr)
+        before["requirements"]["requirements"]
+            .as_array()
+            .unwrap()
+            .len(),
+        6
     );
+    assert!(before["requirements"]["requirements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|row| row["state"] == "unmapped"));
+    let form = &before["goalProgress"]["journeyCompletion"]["recoveryForm"];
+    assert_eq!(form["kind"], "native_goal_recovery_preview");
+    assert!(form["command"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|arg| arg == "--upsert-group"));
+    let before_refusals = fs::read(native_journal(&owner)).unwrap();
+    let source_config = source.root.join("exitbind.json");
+    for extra in [
+        vec![],
+        vec![
+            "--upsert-group",
+            "--historical-fixtures",
+            owner_member.as_str(),
+        ],
+    ] {
+        let mut args = vec![
+            "goal",
+            "recover",
+            "--source-config",
+            source_config.to_str().unwrap(),
+            "--request-id",
+            "r73-refused",
+            "--reason",
+            "Keep every member current",
+        ];
+        args.extend(extra);
+        assert!(!owner.call(&args, None).status.success());
+    }
+    assert_eq!(fs::read(native_journal(&owner)).unwrap(), before_refusals);
+    let preview = group_preview(&owner, &source, "r73-named-group");
+    let original_journal = fs::read(native_journal(&owner)).unwrap();
+    source.file("source-input.txt", "changed after preview\n");
+    let argv = preview["applyArgv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|arg| arg.as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    let stale = owner.call_exact_argv(&argv);
+    assert!(!stale.status.success());
+    assert_eq!(fs::read(native_journal(&owner)).unwrap(), original_journal);
+    source.file("source-input.txt", "source evidence\n");
+    let applied = apply_recovery(&owner, &preview);
+    assert_eq!(applied["kind"], "native_goal_recovery_applied");
+    let after = owner.status();
+    assert_eq!(after["journeyMembers"], before["journeyMembers"]);
+    assert_eq!(after["continuation"], before["continuation"]);
+    assert_eq!(
+        after["goalProgress"]["journeyCompletion"]["state"],
+        "blocked"
+    );
+    assert!(after["requirements"]["requirements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|row| row["state"] == "unmapped"));
+    assert_eq!(
+        apply_recovery(&owner, &preview)["kind"],
+        "native_goal_recovery_replayed"
+    );
+
+    let close_foreign = owner.call(
+        &[
+            "goal",
+            "close",
+            "--goal-id",
+            "import",
+            "--result-ref",
+            &foreign,
+        ],
+        None,
+    );
+    assert!(!close_foreign.status.success());
+    let assign_foreign = owner.call(
+        &[
+            "goal",
+            "assign",
+            "--goal-id",
+            "import",
+            "--requirement",
+            "R1",
+            "--result-ref",
+            &foreign,
+        ],
+        None,
+    );
+    assert!(!assign_foreign.status.success());
+
+    let integration = owner.begin_ordinary(
+        "Validate the owner requirements and accepted owner journey",
+        "sh check.sh all",
+        &[
+            "--goal-id",
+            "import",
+            "--requirement",
+            "R1,R2,R3,R4,R5,R6",
+            "--artifact",
+            "check.sh",
+            "--scope",
+            "integration",
+            "--journey-integration",
+        ],
+    );
+    owner.drive(&integration, true);
+    let blocked = owner.call(
+        &[
+            "goal",
+            "close",
+            "--goal-id",
+            "import",
+            "--result-ref",
+            &integration,
+        ],
+        None,
+    );
+    assert!(
+        !blocked.status.success(),
+        "a current owner integration alone cannot credit the source"
+    );
+    let source_integration =
+        accept_recovery_integration(&source, &source.root.join("exitbind.json"));
+    let ready = owner.status();
+    assert_eq!(
+        ready["goalProgress"]["journeyCompletion"]["state"], "current",
+        "{ready}"
+    );
+    assert_eq!(
+        ready["goalProgress"]["journeyCompletion"]["integrationWork"],
+        source_integration
+    );
+    assert_eq!(ready["requirements"]["coverageCurrent"], true);
+    let closed = owner.value(
+        &[
+            "goal",
+            "close",
+            "--goal-id",
+            "import",
+            "--result-ref",
+            &integration,
+        ],
+        None,
+    );
+    assert_eq!(closed["closure"]["closed"], true);
+    assert_eq!(closed["journeyMembers"], before["journeyMembers"]);
+
+    owner.file("request.txt", "Corrected R73 requirement.\n");
+    owner.value(
+        &[
+            "goal",
+            "require",
+            "--goal-id",
+            "import",
+            "--requirement",
+            "R1",
+            "--obligation",
+            "Corrected R73 requirement.",
+            "--artifact",
+            "request.txt",
+        ],
+        None,
+    );
+    let changed = owner.status();
+    assert_eq!(changed["requirements"]["coverageCurrent"], false);
+    assert!(changed["goalProgress"]["journeyCompletion"]["unresolved"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["work"] == foreign));
+}
+
+#[test]
+fn r73_named_recovery_refuses_pending_source_and_legacy_transition_without_writes() {
+    let owner = Project::new("r73-pending-owner").with_native_session("r73-pending-session");
+    owner.setup();
+    let mut source = Project::new("r73-pending-source");
+    source.native_session = owner.native_session.clone();
+    source.file("check.sh", "set -eu\ntest -f source-input.txt\n");
+    source.file("source-input.txt", "source evidence\n");
+    begin_in(
+        &source,
+        &source.root.join("exitbind.json"),
+        "Pending source",
+        "sh check.sh",
+        &[],
+    );
+    let journal = fs::read(native_journal(&owner)).unwrap();
+    let refused = owner.call(
+        &[
+            "goal",
+            "recover",
+            "--source-config",
+            source.root.join("exitbind.json").to_str().unwrap(),
+            "--upsert-group",
+            "--request-id",
+            "r73-pending",
+            "--reason",
+            "Do not credit pending source",
+        ],
+        None,
+    );
+    assert!(!refused.status.success());
+    assert_eq!(fs::read(native_journal(&owner)).unwrap(), journal);
+
+    let (legacy, legacy_source) = owner_and_source("r73-legacy-transition");
+    source_member(&legacy_source);
+    let legacy_preview = recovery_preview(&legacy, &legacy_source, "", "r73-legacy-v1");
+    apply_recovery(&legacy, &legacy_preview);
+    legacy.file("request.txt", "Keep the legacy evidence readable.\n");
+    let before = fs::read(native_journal(&legacy)).unwrap();
+    let refused = legacy.call(
+        &[
+            "goal",
+            "require",
+            "--goal-id",
+            "original-conversation",
+            "--requirement",
+            "R1",
+            "--obligation",
+            "Keep the legacy evidence readable.",
+            "--artifact",
+            "request.txt",
+        ],
+        None,
+    );
+    assert!(!refused.status.success());
+    assert_eq!(fs::read(native_journal(&legacy)).unwrap(), before);
+    assert_eq!(legacy.status()["nativeGoalRecovery"]["version"], 1);
+
+    // Build the named continuation through the product in this same project,
+    // then append the valid record shape that an older writer could produce
+    // after v1 recovery. The current reader must still accept that history.
+    let goal_text = "Complete the original conversation work with current accepted evidence";
+    legacy.value(
+        &[
+            "goal",
+            "incorporate",
+            "--project",
+            "--goal-id",
+            "original-conversation",
+            "--goal",
+            goal_text,
+            "--none-applicable",
+            "obligations,findings,blockers,decisions,externalActions",
+        ],
+        None,
+    );
+    let named = legacy.value(
+        &[
+            "goal",
+            "require",
+            "--project",
+            "--goal-id",
+            "original-conversation",
+            "--requirement",
+            "R1",
+            "--obligation",
+            "Keep the legacy evidence readable.",
+            "--artifact",
+            "request.txt",
+        ],
+        None,
+    );
+    assert_eq!(named["continuation"]["kind"], "goal_requirements");
+    assert_eq!(named["continuation"]["source"]["coverageConfirmed"], false);
+    let journal_path = native_journal(&legacy);
+    let mut records = support::goal_journal::records(&journal_path);
+    let previous = records.last().unwrap().clone();
+    let revision = previous["revision"].as_u64().unwrap();
+    let mut historical = previous.clone();
+    historical["version"] = json!(4);
+    historical["revision"] = json!(revision + 1);
+    historical["predecessor"] = json!({"goalId":previous["goalId"],"revision":revision});
+    historical["successorOf"] = Value::Null;
+    historical["closure"] = json!({"closed":false,"revision":null,"resultRefs":[]});
+    historical["categories"]["obligations"] = json!("considered");
+    historical["continuation"] = named["continuation"].clone();
+    historical["previousEventSha256"] = previous["eventSha256"].clone();
+    historical.as_object_mut().unwrap().remove("eventSha256");
+    let digest = format!("{:x}", Sha256::digest(canonical(&historical).as_bytes()));
+    historical["eventSha256"] = json!(digest);
+    records.push(historical.clone());
+    support::goal_journal::write(&journal_path, &records);
+    let historical_bytes = fs::read(&journal_path).unwrap();
+
+    let status = legacy.status();
+    assert_eq!(status["eventSha256"], historical["eventSha256"]);
+    assert_eq!(status["continuation"], historical["continuation"]);
+    assert_eq!(status["nativeGoalRecovery"]["version"], 1);
+    assert_eq!(status["requirements"]["coverageConfirmed"], false);
+    assert_eq!(fs::read(&journal_path).unwrap(), historical_bytes);
+
+    // Exact no-op remains readable and does not create an incompatible record.
+    let unchanged = legacy.call(
+        &[
+            "goal",
+            "require",
+            "--goal-id",
+            "original-conversation",
+            "--requirement",
+            "R1",
+            "--obligation",
+            "Keep the legacy evidence readable.",
+            "--artifact",
+            "request.txt",
+        ],
+        None,
+    );
+    assert!(
+        unchanged.status.success(),
+        "{}",
+        String::from_utf8_lossy(&unchanged.stderr)
+    );
+    assert_eq!(fs::read(&journal_path).unwrap(), historical_bytes);
+
+    let cover = legacy.call(
+        &["goal", "cover", "--goal-id", "original-conversation"],
+        None,
+    );
+    assert!(!cover.status.success());
+    assert!(String::from_utf8_lossy(&cover.stderr)
+        .contains("named-requirement Goals require v2 recovery"));
+    assert_eq!(fs::read(&journal_path).unwrap(), historical_bytes);
+    let incorporate = legacy.call(
+        &[
+            "goal",
+            "incorporate",
+            "--goal-id",
+            "original-conversation",
+            "--goal",
+            goal_text,
+            "--finding",
+            "A new finding cannot append an incompatible recovery state.",
+        ],
+        None,
+    );
+    assert!(!incorporate.status.success());
+    assert!(String::from_utf8_lossy(&incorporate.stderr)
+        .contains("named-requirement Goals require v2 recovery"));
+    assert_eq!(fs::read(&journal_path).unwrap(), historical_bytes);
+    assert_eq!(legacy.status()["eventSha256"], historical["eventSha256"]);
 }

@@ -179,6 +179,16 @@ current journey integration. A context-only link does not satisfy a named
 requirement, create a mapping, or import another project's acceptance. Named
 requirement coverage remains explicit and project-bound.
 
+An owner may explicitly connect an already current, checked, reviewed and
+accepted foreign context-only member through a version-2 `goal recover
+--upsert-group` selection. Keep all members and use a separate current,
+observed and reviewed Source journey integration. Named requirements still need
+their own owner-local frozen coverage and accepted validation. Finish the
+owner mappings before Source integration, since changes to named requirements,
+mappings or journey members invalidate its shared binding. This named path
+does not accept v1 recovery, historical fixture or retirement selections, or
+uncredited owner-correction members. See [native Goal recovery](../REFERENCE.md#native-goal-recovery).
+
 Each journey member keeps the configuration sha256 it was recorded under and
 is never restamped. When the configuration changes later, the member stays
 integrable only on proof by those stamped bytes: the copy kept under their
@@ -219,8 +229,8 @@ source and each accepted meaning, then assigns useful work. One Work can cover
 several requirements, and several Works can contribute to the same requirement.
 A mapping records an assignment; it becomes current support only after actual
 checks, the selected review and Lead acceptance. The pre-existing project-local
-named-requirement path is included in the stable v0.31.33 installation; the
-native conversation linkage described above is also included in the stable v0.31.33 installation.
+named-requirement path is included in the stable v0.31.34 installation; the
+native conversation linkage described above is also included in the stable v0.31.34 installation.
 
 ## Inspect and continue
 

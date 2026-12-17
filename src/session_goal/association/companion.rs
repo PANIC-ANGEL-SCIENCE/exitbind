@@ -5,6 +5,92 @@ use serde_json::{json, Value};
 use std::io::Write;
 
 const COMPANION_MAX_BYTES: u64 = 4096;
+const NO_ADMISSION_SUFFIX: &str = ".no-native-admission.json";
+const NO_ADMISSION_MARKER_SUFFIX: &str = ".no-native-admission.commit";
+const NO_ADMISSION_KIND: &str = "work_no_native_admission";
+
+/// Record only the current start's observed no-admission fact. The caller
+/// must establish it during that same start, never from later absence.
+pub(crate) fn write_no_admission(loaded: &crate::config::Loaded, work: &str) -> Result<(), String> {
+    let ledger = crate::work::resolve(loaded, work)?;
+    let (_, events, _) = crate::run::ledger::load(loaded, &ledger)?;
+    let start = events.first().ok_or("Work start event is missing")?;
+    if events.len() != 1
+        || start["action"] != "start"
+        || !start["basis"].is_null()
+        || !start["supersedes"].is_null()
+        || start.get("checkReplacement").is_some()
+    {
+        return Err("no-admission evidence requires an exact plain Work start".into());
+    }
+    let start_event_sha256 = start["eventSha256"]
+        .as_str()
+        .filter(|sha| valid_sha(sha))
+        .ok_or("Work start event identity is invalid")?;
+    if no_admission_marker(loaded, work)? {
+        return Err("Work no-admission commit marker already exists".into());
+    }
+    let marker = companion_path_with_suffix(work, NO_ADMISSION_MARKER_SUFFIX)?;
+    write_private_companion(
+        loaded,
+        work,
+        PrivateCompanionWrite {
+            suffix: NO_ADMISSION_SUFFIX,
+            label: "Work no-admission companion",
+            kind: NO_ADMISSION_KIND,
+            protocol: 1,
+            start_event_sha256,
+            fields: json!({"fact":"no_native_admission"}),
+        },
+    )?;
+    // The proof writer has returned only after syncing the complete sealed
+    // bytes. Publish no marker before then, and do no fallible work afterward.
+    let _marker = crate::project::path::secure_create_new(
+        &loaded.state_root,
+        &marker,
+        "Work no-admission commit marker",
+    )?;
+    Ok(())
+}
+
+pub(super) fn has_no_admission(loaded: &crate::config::Loaded, work: &str) -> Result<bool, String> {
+    let Some(value) = read_private_companion(
+        loaded,
+        work,
+        NO_ADMISSION_SUFFIX,
+        "Work no-admission companion",
+        NO_ADMISSION_KIND,
+        1,
+        &["fact"],
+    )?
+    else {
+        return Ok(false);
+    };
+    if value["fact"] != "no_native_admission" {
+        return Err("Work no-admission companion is invalid or unsupported".into());
+    }
+    no_admission_marker(loaded, work)
+}
+
+/// A marker is valid only as an empty, single-link, no-follow file at this
+/// Work's own path. It carries no identity independently of the sealed proof.
+fn no_admission_marker(loaded: &crate::config::Loaded, work: &str) -> Result<bool, String> {
+    use crate::project::path::SecureBytesResult;
+    let marker = companion_path_with_suffix(work, NO_ADMISSION_MARKER_SUFFIX)?;
+    match crate::project::path::secure_bytes_observation_single_link_bounded(
+        &loaded.state_root,
+        &marker,
+        "Work no-admission commit marker",
+        0,
+    ) {
+        SecureBytesResult::Bytes(bytes) if bytes.is_empty() => Ok(true),
+        SecureBytesResult::Bytes(_) => Err("Work no-admission commit marker is not empty".into()),
+        SecureBytesResult::Absent(_) => Ok(false),
+        SecureBytesResult::Unsafe(error) | SecureBytesResult::Unreadable(error) => Err(error),
+        #[cfg(not(unix))]
+        SecureBytesResult::Unsupported(error) => Err(error),
+    }
+}
 
 /// Shared immutable sidecar writer for native context and named-Goal scope.
 /// Common Work/start binding, size, privacy and digest rules live here.

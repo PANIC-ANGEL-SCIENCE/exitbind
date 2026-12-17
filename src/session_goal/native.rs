@@ -200,6 +200,24 @@ pub(crate) fn current_with_access(access: Access) -> Result<Option<Session>, Str
 /// The host and the host-reported session identity `current` resolves, for a
 /// record that a hook later matches against its payload `session_id`.
 pub(crate) fn current_identity() -> Result<Option<(&'static str, String)>, String> {
+    match observed_identity()? {
+        IdentityObservation::Absent => Ok(None),
+        IdentityObservation::Selected(host, identity) => Ok(Some((host, identity))),
+        IdentityObservation::CodexConflict { .. } => {
+            Err("Codex session selectors disagree; native Goal lookup was declined".into())
+        }
+    }
+}
+
+// The conflict is a typed observation, not a choice of either session. Only
+// the known-Work absence check below may inspect both candidate locations.
+enum IdentityObservation {
+    Absent,
+    Selected(&'static str, String),
+    CodexConflict { thread: String, session: String },
+}
+
+fn observed_identity() -> Result<IdentityObservation, String> {
     let codex_thread = selector("CODEX_THREAD_ID")?;
     let codex_session = selector("CODEX_SESSION_ID")?;
     let claude_session = selector("CLAUDE_CODE_SESSION_ID")?;
@@ -210,15 +228,95 @@ pub(crate) fn current_identity() -> Result<Option<(&'static str, String)>, Strin
         return Err("conflicting native host session selectors are present".into());
     }
     if codex_present {
-        if codex_thread.is_some() && codex_session.is_some() && codex_thread != codex_session {
-            return Err("Codex session selectors disagree; native Goal lookup was declined".into());
+        if let (Some(thread), Some(session)) = (&codex_thread, &codex_session) {
+            if thread != session {
+                return Ok(IdentityObservation::CodexConflict {
+                    thread: thread.clone(),
+                    session: session.clone(),
+                });
+            }
         }
-        return Ok(codex_thread.or(codex_session).map(|id| ("codex", id)));
+        return Ok(IdentityObservation::Selected(
+            "codex",
+            codex_thread
+                .or(codex_session)
+                .expect("Codex selector present"),
+        ));
     }
     if claude_present {
-        return Ok(claude_identity(claude_session, claude_export).map(|id| ("claude", id)));
+        return Ok(IdentityObservation::Selected(
+            "claude",
+            claude_identity(claude_session, claude_export).expect("Claude selector present"),
+        ));
     }
-    Ok(None)
+    Ok(IdentityObservation::Absent)
+}
+
+/// The two locators only prove absence in their own storage locations; they
+/// never select or authorize a Goal. Refuse all partial and unsafe evidence.
+pub(super) fn codex_conflict_without_goals(access: Access) -> Result<bool, String> {
+    let IdentityObservation::CodexConflict { thread, session } = observed_identity()? else {
+        return Ok(false);
+    };
+    for identity in [&thread, &session] {
+        let candidate = Session::for_key("codex", &session_key("codex", identity))?;
+        if !candidate.proves_empty_goal_storage(access)? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Observe a new plain Work's selected scope without creating a session owner
+/// or following an adopted Goal. The caller must also know that this start did
+/// not create an admission and bind that fact to its exact start event.
+pub(crate) fn plain_work_start_without_goal(loaded: &Loaded) -> Result<bool, String> {
+    if !goal_journals_absent(&loaded.state_root) {
+        return Ok(false);
+    }
+    let scope = scope_with_access(loaded, Access::ReadExisting)?;
+    let Some(session) = scope.session else {
+        return Ok(true);
+    };
+    if scope.owner.is_some() || session.adopted() {
+        return Ok(false);
+    }
+    session.proves_empty_goal_storage(Access::ReadExisting)
+}
+
+/// Securely distinguish an absent journal from any present or unsafe file,
+/// including an empty file. No Goal contents are returned to the caller.
+pub(super) fn goal_journals_absent(root: &Path) -> bool {
+    let legacy = format!(
+        "{}/session-goal.json",
+        crate::project::layout_types::state_namespace()
+    );
+    [super::relative(), legacy]
+        .iter()
+        .all(|path| secure_file_absent(root, path, "session Goal journal"))
+}
+
+fn secure_file_absent(root: &Path, path: &str, label: &str) -> bool {
+    matches!(
+        crate::project::path::secure_bytes_observation_single_link_bounded(root, path, label, 0),
+        crate::project::path::SecureBytesResult::Absent(_)
+    )
+}
+
+// Check every existing component even when the final state directory has not
+// been created. A missing path beneath a symlink is not proof of absence.
+fn directory_exists_without_links(path: &Path) -> Result<bool, String> {
+    let mut current = PathBuf::new();
+    for component in path.components() {
+        current.push(component);
+        match fs::symlink_metadata(&current) {
+            Ok(info) if info.is_dir() && !info.file_type().is_symlink() => {}
+            Ok(_) => return Err("native Goal storage path is unsafe".into()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Ok(true)
 }
 
 /// Claude Code's own `CLAUDE_CODE_SESSION_ID` names the current process's
@@ -377,6 +475,33 @@ impl Session {
 
     pub(crate) fn ensure_root(&self, create: bool) -> Result<bool, String> {
         self.ensure_root_with_access(create, Access::RequireWritable)
+    }
+
+    fn proves_empty_goal_storage(&self, access: Access) -> Result<bool, String> {
+        #[cfg(not(unix))]
+        return Err("native Goal storage absence requires Unix no-follow support".into());
+
+        #[cfg(unix)]
+        {
+            let base = self
+                .root
+                .parent()
+                .ok_or("native session Goal root has no parent")?;
+            if !directory_exists_without_links(base)? {
+                return Ok(true);
+            }
+            crate::project::portability::verify_private_directory_with_access(base, access)?;
+            if !directory_exists_without_links(&self.root)? {
+                return Ok(true);
+            }
+            if !self.ensure_root_with_access(false, access)? {
+                return Err("native Goal storage changed during observation".into());
+            }
+            Ok(
+                secure_file_absent(&self.root, OWNER_FILE, "native Goal owner")
+                    && goal_journals_absent(&self.root),
+            )
+        }
     }
 
     fn ensure_root_with_access(&self, create: bool, access: Access) -> Result<bool, String> {

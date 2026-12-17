@@ -95,6 +95,13 @@ pub(crate) fn begin_with_pre_return(
         .map(crate::session_goal::association::prepare)
         .transpose()?
         .flatten();
+    // A missing candidate alone can also mean an unresolved selector or an
+    // existing legacy Goal. Only a plain start with an observed empty scope
+    // may record that this invocation created no native admission.
+    let no_admission_observed = basis.is_none()
+        && goal_candidate.is_none()
+        && (!options.auto_goal_context || goal_scope.is_some())
+        && crate::session_goal::native::plain_work_start_without_goal(loaded).unwrap_or(false);
     let token = hash::text(&format!(
         "{}\n{}\n{}\n{}\n{}\n{}",
         options.workflow,
@@ -177,6 +184,18 @@ pub(crate) fn begin_with_pre_return(
             );
             return Err(format!(
                 "Work {work} was started, but its native journey admission remains unresolved: {error}; inspect with `{detail}` and recover only with `{link}`; do not repeat work begin"
+            ));
+        }
+    } else if no_admission_observed
+        && crate::session_goal::native::plain_work_start_without_goal(loaded).unwrap_or(false)
+    {
+        if let Err(error) = crate::session_goal::association::write_no_admission(loaded, &work) {
+            let detail = crate::emitted::command_line(
+                &["work", "detail", &work, "--json"],
+                Some(&loaded.path),
+            );
+            return Err(format!(
+                "Work {work} was started, but its no-admission evidence could not be saved: {error}; inspect with `{detail}`; do not repeat work begin"
             ));
         }
     }

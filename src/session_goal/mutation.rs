@@ -45,6 +45,9 @@ where
         if history.iter().any(|saved| saved == &record) {
             return Ok(record);
         }
+        // Old incompatible records remain readable and replayable, but a new
+        // sealed record must not extend that combination.
+        recovery::validate_named_compatibility(&record)?;
         crate::run::ledger::append(
             &ledger,
             &journal_form::stored(&record, history.last()),
@@ -114,6 +117,8 @@ where
         if previous == Some(&record) {
             return Ok(record);
         }
+        // Validate only new sealed records while the journal lock is held.
+        recovery::validate_named_compatibility(&record)?;
         crate::run::ledger::append(
             &ledger,
             &journal_form::stored(&record, history.last()),
