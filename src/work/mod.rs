@@ -487,6 +487,23 @@ fn next_from_projection(
 ) -> Result<Value, String> {
     let mut next = next_from_base(loaded, work, snapshot)?;
     let view = snapshot.inspect_view();
+    if next["action"] != "done"
+        && crate::session_goal::association::codex_conflict_blocks_work(loaded, work)
+    {
+        next["action"] = json!("blocked");
+        next["blocker"] = json!({"code":"codex_selector_conflict",
+            "detail":"Codex session selectors disagree for this Goal-bound or unproven Work. Inspect its current detail after resolving the host session."});
+        next["resolvedActor"] = json!("lead");
+        if next["packet"].is_object() {
+            let status = snapshot.status_view()?;
+            match crate::context::project(work, &view, &status, &next) {
+                Ok(context) => next["packet"]["context"] = context,
+                Err(_) => {
+                    next["packet"].as_object_mut().unwrap().remove("context");
+                }
+            }
+        }
+    }
     crate::project::continuation::attach_validated_action_association(loaded, &view, &mut next)?;
     details::attach(loaded, work, snapshot, &mut next, compact_form)?;
     Ok(next)
@@ -508,18 +525,6 @@ fn next_from_base(
             }
         }
         return Ok(done);
-    }
-    if crate::session_goal::association::codex_conflict_blocks_work(loaded, work) {
-        let mut result = json!({
-            "action":"blocked",
-            "blocker":{"code":"codex_selector_conflict",
-                "detail":"Codex session selectors disagree for this Goal-bound or unproven Work. Inspect its current detail after resolving the host session."},
-            "progress":progress,
-            "warnings":warnings,
-        });
-        result["resolvedActor"] =
-            crate::work::packet::resolved_actor(work, snapshot, &result, &loaded.path)?;
-        return Ok(agent_response(result));
     }
     let pending_check = current_check_target(snapshot)?;
     let assignment = value["assignments"]

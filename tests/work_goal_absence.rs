@@ -415,6 +415,17 @@ fn conflicting_codex_selectors_refuse_new_goal_bound_work_effects() {
     let blocked = r73_json(&root, CONFLICT, &["work", "detail", &work, "--json"]);
     assert_eq!(blocked["sections"]["tasks"]["overall"], "unavailable");
     assert!(!blocked.to_string().contains("Private fixture goal"));
+    for field in ["role", "agent", "assignment"] {
+        assert_eq!(blocked["recipient"][field], worker["recipient"][field]);
+    }
+    assert_eq!(
+        blocked["recipientContext"]["profile"]["sha256"],
+        worker["recipientContext"]["profile"]["sha256"]
+    );
+    assert_eq!(
+        blocked["sections"]["evidence"]["items"],
+        worker["sections"]["evidence"]["items"]
+    );
     assert_eq!(blocked["effectiveAction"]["state"], "blocked");
     assert_eq!(
         blocked["effectiveAction"]["blocker"]["code"],
