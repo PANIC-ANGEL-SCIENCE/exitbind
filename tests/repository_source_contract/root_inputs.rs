@@ -293,8 +293,8 @@ const OTHER_WRITES: &[(&str, usize, &str)] = &[
     ),
     (
         "src/session_goal/association/companion.rs",
-        1,
-        "Goal association under the state root",
+        2,
+        "Work association companions and no-admission commit markers under the state root",
     ),
     (
         "src/session_goal/continuity/capture/storage.rs",
