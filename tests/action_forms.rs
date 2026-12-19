@@ -1752,9 +1752,11 @@ fn reviewer_with_no_complete_compact_recovery_reports_a_block() {
     let before = fs::read(fixture.root.join(&ledger)).unwrap();
     let compact = fixture.call(&["work", "next", work, "--json"], b"");
     assert!(!compact.status.success());
-    assert!(compact.stdout.is_empty(), "{}", text(&compact));
-    assert!(String::from_utf8_lossy(&compact.stderr)
-        .contains("required reviewer detail has no complete route"));
+    let error: Value = serde_json::from_slice(&compact.stdout).expect("structured JSON refusal");
+    assert_eq!(
+        error,
+        json!({"error":"required reviewer detail has no complete route within the compact response bound"})
+    );
     assert_eq!(fs::read(fixture.root.join(ledger)).unwrap(), before);
 }
 

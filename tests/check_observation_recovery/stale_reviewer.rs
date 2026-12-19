@@ -137,16 +137,15 @@ fn exercise_unmarked_stale_check_remains_check_only() {
     let work = begun["work"].as_str().unwrap().to_owned();
     let worker = f.give(&work, &begun["next"], "scoped")["next"].clone();
     f.give(&work, &worker, "completed");
-    f.ok(&["work", "check", &work, "--timeout-ms", "2000"], b"");
+    let original_check = f.ok(&["work", "check", &work, "--timeout-ms", "2000"], b"");
     let reviewer = f.next(&work);
     assert_eq!(reviewer["role"], "reviewer");
 
-    fs::write(f.root.join("checker.sh"), "printf changed-inputs\\n\n").unwrap();
-    let current = f.next(&work);
-    assert_eq!(current["action"], "blocked");
-    assert_eq!(current["blocker"]["code"], "check_replay_refused");
-    assert!(current.get("staleEndedCheck").is_none());
-    assert!(current.get("outcomes").is_none());
+    fs::write(f.root.join("checker.sh"), "printf 'changed-inputs\\n'\n").unwrap();
+    let current = f.ok(&["work", "next", &work, "--full", "--json"], b"");
+    assert_eq!(current["next"]["action"], "check");
+    assert!(current["next"].get("staleEndedCheck").is_none());
+    assert!(current["next"].get("outcomes").is_none());
     let before = fs::read(f.ledger(&work)).unwrap();
     let refused = f.call(
         &[
@@ -161,4 +160,25 @@ fn exercise_unmarked_stale_check_remains_check_only() {
     );
     assert!(!refused.status.success(), "{refused:?}");
     assert_eq!(fs::read(f.ledger(&work)).unwrap(), before);
+
+    let prior_events = f.events(&work);
+    let prior_check = prior_events
+        .iter()
+        .find(|event| event["eventSha256"] == original_check["eventSha256"])
+        .unwrap();
+    let output = f.emitted(&current["effectiveAction"]["command"], b"");
+    assert!(output.status.success(), "{output:?}");
+    let fresh_check = value(&output);
+    assert_eq!(fresh_check["effect"], "recorded");
+    assert_eq!(fresh_check["result"], json!({"kind":"exit","code":0}));
+    assert_ne!(fresh_check["eventSha256"], original_check["eventSha256"]);
+    assert_eq!(fresh_check["next"]["role"], "reviewer");
+    let events = f.events(&work);
+    assert_eq!(events.len(), prior_events.len() + 1);
+    let recorded = events.last().unwrap();
+    assert_eq!(recorded["action"], "check");
+    assert_eq!(recorded["eventSha256"], fresh_check["eventSha256"]);
+    assert_ne!(recorded["inputsSha256"], prior_check["inputsSha256"]);
+    let stdout = recorded["stdout"]["path"].as_str().unwrap();
+    assert_eq!(fs::read(f.root.join(stdout)).unwrap(), b"changed-inputs\n");
 }

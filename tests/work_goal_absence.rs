@@ -482,8 +482,12 @@ fn conflicting_codex_selectors_refuse_new_goal_bound_work_effects() {
     );
     let mixed_goal = r73_call(&root, MIXED, &["goal", "status", "--json"], b"");
     assert!(!mixed_goal.status.success());
-    assert!(String::from_utf8_lossy(&mixed_goal.stderr)
-        .contains("conflicting native host session selectors are present"));
+    let mixed_error: Value = serde_json::from_slice(&mixed_goal.stdout).unwrap();
+    assert_eq!(mixed_error.as_object().unwrap().len(), 1);
+    assert_eq!(
+        mixed_error["error"],
+        "conflicting native host session selectors are present"
+    );
     assert_eq!(fs::read(&ledger).unwrap(), before);
     for (selectors, request) in [
         (MIXED, "r74-mixed-refusal"),
@@ -517,8 +521,11 @@ fn conflicting_codex_selectors_refuse_new_goal_bound_work_effects() {
     }
     let strict_goal = r73_call(&root, MALFORMED_EXTRA, &["goal", "status", "--json"], b"");
     assert!(!strict_goal.status.success());
-    assert!(
-        String::from_utf8_lossy(&strict_goal.stderr).contains("CLAUDE_CODE_SESSION_ID is invalid")
+    let strict_error: Value = serde_json::from_slice(&strict_goal.stdout).unwrap();
+    assert_eq!(strict_error.as_object().unwrap().len(), 1);
+    assert_eq!(
+        strict_error["error"],
+        "CLAUDE_CODE_SESSION_ID is invalid; native Goal lookup was declined"
     );
     let malformed_only = r73_json(
         &root,
@@ -623,28 +630,109 @@ fn conflicting_codex_selectors_refuse_new_goal_bound_work_effects() {
         ],
     );
     let standalone_work = standalone["work"].as_str().unwrap();
-    let detail = r73_json(
-        &root,
-        CONFLICT,
-        &["work", "detail", standalone_work, "--json"],
-    );
-    assert_eq!(detail["effectiveAction"]["state"], "action");
-    assert_eq!(detail["sections"]["tasks"]["overall"], "not_requested");
-    let mixed_standalone = r73_json(&root, MIXED, &["work", "detail", standalone_work, "--json"]);
-    assert_eq!(mixed_standalone["effectiveAction"]["state"], "action");
-    assert_eq!(
-        mixed_standalone["sections"]["tasks"]["overall"],
-        "not_requested"
-    );
-    let scope = detail["actionForms"]["choices"]
+    // The explicit flag does not prove absence while a native Goal exists.
+    assert!(!r73_companion(&root, standalone_work, ".no-native-admission.json").exists());
+    assert!(!r73_companion(&root, standalone_work, ".no-native-admission.commit").exists());
+    let valid = r73_json(&root, OWNER, &["work", "detail", standalone_work, "--json"]);
+    assert_eq!(valid["effectiveAction"]["state"], "action");
+    let scope = valid["actionForms"]["choices"]
         .as_array()
         .unwrap()
         .iter()
         .find(|choice| choice["label"] == "scoped")
         .unwrap();
-    assert!(r73_emitted(&root, CONFLICT, scope, b"standalone scope")
+    let standalone_ledger = r73_companion(&root, standalone_work, ".jsonl");
+    let before = fs::read(&standalone_ledger).unwrap();
+    for selectors in [CONFLICT, MIXED] {
+        let detail = r73_json(
+            &root,
+            selectors,
+            &["work", "detail", standalone_work, "--json"],
+        );
+        assert_eq!(detail["effectiveAction"]["state"], "blocked");
+        assert_eq!(
+            detail["effectiveAction"]["blocker"]["code"],
+            "native_selector_conflict"
+        );
+        assert!(detail["effectiveAction"]["choices"]
+            .as_array()
+            .unwrap()
+            .is_empty());
+        assert!(!r73_emitted(&root, selectors, scope, b"standalone scope")
+            .status
+            .success());
+        assert_eq!(fs::read(&standalone_ledger).unwrap(), before);
+    }
+    assert!(r73_emitted(&root, OWNER, scope, b"standalone scope")
         .status
         .success());
+
+    // A separate start with positively observed empty Goal storage records
+    // the proof required for the existing Codex-conflict exception.
+    let empty_root = project("r74-standalone-proven-empty");
+    let proven = r73_json(
+        &empty_root,
+        OWNER,
+        &[
+            "work",
+            "begin",
+            "change",
+            "--goal",
+            "proven standalone fixture",
+            "--check-command",
+            "true",
+            "--review-policy",
+            "required",
+            "--standalone",
+            "--json",
+        ],
+    );
+    let proven_work = proven["work"].as_str().unwrap();
+    assert!(r73_companion(&empty_root, proven_work, ".no-native-admission.json").is_file());
+    assert!(r73_companion(&empty_root, proven_work, ".no-native-admission.commit").is_file());
+    let valid = r73_json(
+        &empty_root,
+        OWNER,
+        &["work", "detail", proven_work, "--json"],
+    );
+    let conflict = r73_json(
+        &empty_root,
+        CONFLICT,
+        &["work", "detail", proven_work, "--json"],
+    );
+    assert_eq!(valid["effectiveAction"]["state"], "action");
+    assert_eq!(conflict["effectiveAction"]["state"], "action");
+    assert_eq!(conflict["sections"]["tasks"]["overall"], "not_requested");
+    assert_eq!(conflict["binding"], valid["binding"]);
+    let mixed = r73_json(
+        &empty_root,
+        MIXED,
+        &["work", "detail", proven_work, "--json"],
+    );
+    assert_eq!(mixed["effectiveAction"]["state"], "blocked");
+    assert_eq!(
+        mixed["effectiveAction"]["blocker"]["code"],
+        "native_selector_conflict"
+    );
+    let scope = conflict["actionForms"]["choices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|choice| choice["label"] == "scoped")
+        .unwrap();
+    let ledger = r73_companion(&empty_root, proven_work, ".jsonl");
+    let before = fs::read(&ledger).unwrap();
+    assert!(
+        !r73_emitted(&empty_root, MIXED, scope, b"proven standalone scope")
+            .status
+            .success()
+    );
+    assert_eq!(fs::read(&ledger).unwrap(), before);
+    assert!(
+        r73_emitted(&empty_root, CONFLICT, scope, b"proven standalone scope")
+            .status
+            .success()
+    );
 }
 
 #[test]
