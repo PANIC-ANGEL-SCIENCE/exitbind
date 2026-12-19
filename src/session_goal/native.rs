@@ -228,18 +228,15 @@ fn observed_identity() -> Result<IdentityObservation, String> {
     let claude_export = selector("EXITBIND_NATIVE_SESSION_ID")?;
     let codex_present = codex_thread.is_some() || codex_session.is_some();
     let claude_present = claude_session.is_some() || claude_export.is_some();
-    if codex_present && claude_present {
-        return Ok(IdentityObservation::MixedHostConflict);
+    if let Some(conflict) = classify_selector_conflict(
+        codex_thread.as_deref(),
+        codex_session.as_deref(),
+        claude_session.as_deref(),
+        claude_export.as_deref(),
+    ) {
+        return Ok(conflict);
     }
     if codex_present {
-        if let (Some(thread), Some(session)) = (&codex_thread, &codex_session) {
-            if thread != session {
-                return Ok(IdentityObservation::CodexConflict {
-                    thread: thread.clone(),
-                    session: session.clone(),
-                });
-            }
-        }
         return Ok(IdentityObservation::Selected(
             "codex",
             codex_thread
@@ -256,14 +253,43 @@ fn observed_identity() -> Result<IdentityObservation, String> {
     Ok(IdentityObservation::Absent)
 }
 
+fn classify_selector_conflict(
+    codex_thread: Option<&str>,
+    codex_session: Option<&str>,
+    claude_session: Option<&str>,
+    claude_export: Option<&str>,
+) -> Option<IdentityObservation> {
+    if (codex_thread.is_some() || codex_session.is_some())
+        && (claude_session.is_some() || claude_export.is_some())
+    {
+        return Some(IdentityObservation::MixedHostConflict);
+    }
+    if let (Some(thread), Some(session)) = (codex_thread, codex_session) {
+        if thread != session {
+            return Some(IdentityObservation::CodexConflict {
+                thread: thread.to_owned(),
+                session: session.to_owned(),
+            });
+        }
+    }
+    None
+}
+
 pub(crate) fn selector_conflict_observed() -> bool {
     if CALLBACK_SESSION.with(|slot| slot.borrow().is_some()) {
         return false;
     }
-    matches!(
-        observed_identity(),
-        Ok(IdentityObservation::CodexConflict { .. } | IdentityObservation::MixedHostConflict)
+    let codex_thread = selector("CODEX_THREAD_ID").ok().flatten();
+    let codex_session = selector("CODEX_SESSION_ID").ok().flatten();
+    let claude_session = selector("CLAUDE_CODE_SESSION_ID").ok().flatten();
+    let claude_export = selector("EXITBIND_NATIVE_SESSION_ID").ok().flatten();
+    classify_selector_conflict(
+        codex_thread.as_deref(),
+        codex_session.as_deref(),
+        claude_session.as_deref(),
+        claude_export.as_deref(),
     )
+    .is_some()
 }
 
 /// The two locators only prove absence in their own storage locations; they

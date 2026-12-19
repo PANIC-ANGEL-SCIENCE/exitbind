@@ -403,6 +403,16 @@ fn conflicting_codex_selectors_refuse_new_goal_bound_work_effects() {
         ("CODEX_THREAD_ID", "r74-owner"),
         ("CLAUDE_CODE_SESSION_ID", "r74-other-host"),
     ];
+    const MALFORMED_EXTRA: &[(&str, &str)] = &[
+        ("CODEX_THREAD_ID", "r74-child"),
+        ("CODEX_SESSION_ID", "r74-owner"),
+        ("CLAUDE_CODE_SESSION_ID", " invalid"),
+    ];
+    const MIXED_MALFORMED: &[(&str, &str)] = &[
+        ("CODEX_THREAD_ID", "r74-owner"),
+        ("CODEX_SESSION_ID", " invalid"),
+        ("CLAUDE_CODE_SESSION_ID", "r74-other-host"),
+    ];
     let root = project("r74-goal-selector-conflict");
     r73_json(
         &root,
@@ -474,6 +484,48 @@ fn conflicting_codex_selectors_refuse_new_goal_bound_work_effects() {
     assert!(!mixed_goal.status.success());
     assert!(String::from_utf8_lossy(&mixed_goal.stderr)
         .contains("conflicting native host session selectors are present"));
+    assert_eq!(fs::read(&ledger).unwrap(), before);
+    for (selectors, request) in [
+        (MIXED, "r74-mixed-refusal"),
+        (MALFORMED_EXTRA, "r74-malformed-extra-refusal"),
+        (MIXED_MALFORMED, "r74-mixed-malformed-refusal"),
+    ] {
+        let current = r73_json(&root, selectors, &["work", "detail", &work, "--json"]);
+        assert_eq!(current["effectiveAction"]["state"], "blocked");
+        assert_eq!(
+            current["effectiveAction"]["blocker"]["code"],
+            "native_selector_conflict"
+        );
+        assert!(current["effectiveAction"]["beforeEditing"].is_null());
+        let refused = r73_call(
+            &root,
+            selectors,
+            &[
+                "work",
+                "permit",
+                &work,
+                assignment,
+                "--operation",
+                "fixture edit",
+                "--request-id",
+                request,
+            ],
+            b"",
+        );
+        assert!(!refused.status.success());
+        assert_eq!(fs::read(&ledger).unwrap(), before);
+    }
+    let strict_goal = r73_call(&root, MALFORMED_EXTRA, &["goal", "status", "--json"], b"");
+    assert!(!strict_goal.status.success());
+    assert!(
+        String::from_utf8_lossy(&strict_goal.stderr).contains("CLAUDE_CODE_SESSION_ID is invalid")
+    );
+    let malformed_only = r73_json(
+        &root,
+        &[("CODEX_THREAD_ID", " invalid")],
+        &["work", "detail", &work, "--json"],
+    );
+    assert_eq!(malformed_only["effectiveAction"]["state"], "action");
     assert_eq!(fs::read(&ledger).unwrap(), before);
     let refused = r73_call(
         &root,
