@@ -4,6 +4,79 @@ mod git_topology;
 use super::*;
 
 #[test]
+fn changed_inputs_block_an_ineligible_replay_before_the_next_worker() {
+    let fixture = Fixture::new();
+    fs::write(fixture.root.join("tracked-input"), "before\n").unwrap();
+    let begun = fixture.value(
+        &[
+            "work",
+            "begin",
+            "change",
+            "--goal",
+            "compare current check admission",
+            "--check-command",
+            "true",
+            "--review-policy",
+            "required",
+            "--standalone",
+        ],
+        None,
+    );
+    let work = begun["work"].as_str().unwrap();
+    let scoped = fixture.value(
+        &[
+            "work",
+            "return",
+            work,
+            begun["next"]["assignment"].as_str().unwrap(),
+            "--outcome",
+            "scoped",
+        ],
+        Some(b"fixture scope"),
+    );
+    let first = fixture.value(
+        &[
+            "work",
+            "return",
+            work,
+            scoped["next"]["assignment"].as_str().unwrap(),
+            "--outcome",
+            "completed",
+        ],
+        Some(b"first worker result"),
+    );
+    assert_eq!(first["next"]["action"], "check");
+    fixture.value(&["work", "check", work], None);
+    let current = fixture.value(&["work", "next", work], None);
+    assert_eq!(current["next"]["role"], "worker");
+    assert_eq!(current["next"]["agent"], "worker_two");
+
+    fs::write(fixture.root.join("tracked-input"), "after\n").unwrap();
+    let ledger = fixture.ledger(work);
+    let before = fs::read(fixture.root.join(&ledger)).unwrap();
+    let changed = fixture.value(&["work", "next", work], None);
+    assert_eq!(changed["next"]["action"], "blocked");
+    assert_eq!(changed["next"]["blocker"]["code"], "check_replay_refused");
+    assert_eq!(changed["effectiveAction"]["state"], "blocked");
+    assert_eq!(changed["effectiveAction"]["exists"], false);
+    assert!(changed["effectiveAction"]["command"].is_null());
+    assert_eq!(
+        changed["residual"]["humanHelp"]["nextAction"]["actor"],
+        "lead"
+    );
+    assert!(changed["residual"]["humanHelp"]
+        .get("checkInstruction")
+        .is_none());
+    let detail = fixture.value(&["work", "detail", work, "--json"], None);
+    assert_eq!(detail["effectiveAction"]["state"], "blocked");
+    assert!(detail["effectiveAction"]["command"].is_null());
+    let refused = fixture.call(&["work", "check", work], None);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("committed check replay refused"));
+    assert_eq!(fs::read(fixture.root.join(&ledger)).unwrap(), before);
+}
+
+#[test]
 fn invalid_or_authority_conflicting_saved_packet_cannot_be_reused() {
     let fixture = Fixture::new_single();
     let begin = fixture.value(

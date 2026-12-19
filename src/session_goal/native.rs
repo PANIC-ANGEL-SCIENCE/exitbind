@@ -252,6 +252,16 @@ fn observed_identity() -> Result<IdentityObservation, String> {
     Ok(IdentityObservation::Absent)
 }
 
+pub(crate) fn codex_selector_conflict() -> bool {
+    if CALLBACK_SESSION.with(|slot| slot.borrow().is_some()) {
+        return false;
+    }
+    matches!(
+        observed_identity(),
+        Ok(IdentityObservation::CodexConflict { .. })
+    )
+}
+
 /// The two locators only prove absence in their own storage locations; they
 /// never select or authorize a Goal. Refuse all partial and unsafe evidence.
 pub(super) fn codex_conflict_without_goals(access: Access) -> Result<bool, String> {

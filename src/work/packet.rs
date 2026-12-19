@@ -523,6 +523,45 @@ fn help(
             next_command,
             "unknown",
         )
+    } else if next["action"] == "blocked" && next["blocker"]["code"] == "codex_selector_conflict" {
+        (
+            "The Codex session selectors disagree for this Work.".to_owned(),
+            "lead",
+            "inspect the Work after resolving the host session".to_owned(),
+            command(
+                crate::emitted::Route::new(["work", "detail", work, "--json"]),
+                config,
+            ),
+            "not_required",
+        )
+    } else if next["action"] == "blocked" && next["blocker"]["code"] == "check_replay_refused" {
+        (
+            "The pending check cannot be replayed with the current binding.".to_owned(),
+            "lead",
+            "inspect the recorded observation and current tested inputs".to_owned(),
+            command(
+                crate::emitted::Route::new(["work", "detail", work, "--json"]),
+                config,
+            ),
+            "not_required",
+        )
+    } else if next["staleEndedCheck"].is_object() {
+        let role = next["role"].as_str().unwrap_or("lead");
+        (
+            "An earlier observed check no longer applies to the current tested inputs.".to_owned(),
+            if role == "reviewer" {
+                "reviewer"
+            } else {
+                "lead"
+            },
+            if role == "reviewer" {
+                "review the stale evidence and return rework or blocked".to_owned()
+            } else {
+                "inspect the stale evidence and choose a current Lead disposition".to_owned()
+            },
+            next_command,
+            "not_required",
+        )
     } else if let Some(failed) = targets.iter().find(|target| target["status"] == "failed") {
         let functional_passed = failed["requirementId"].is_string()
             && targets
@@ -612,7 +651,10 @@ fn help(
         "nextAction": {"actor": actor, "summary": summary, "command": cmd},
         "ownerDecision": owner,
     });
-    if view["status"] == "running" && targets.iter().any(|target| target["status"] == "missing") {
+    if view["status"] == "running"
+        && next["action"] == "check"
+        && targets.iter().any(|target| target["status"] == "missing")
+    {
         help["checkInstruction"] = json!({
             "mode": "execute_and_record_once",
             "summary": "work check runs the frozen command and records its result; do not run the command separately before invoking it"

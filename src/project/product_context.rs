@@ -147,7 +147,9 @@ fn view(loaded: &Loaded, task: &str, observe: &[String]) -> Option<Value> {
             .len()
             > DELIVERY_BYTES
         {
-            if !omit_last_regression_checks(&mut value["topics"]) {
+            if !omit_last_regression_checks(&mut value["topics"])
+                && !omit_last_source_clues(&mut value["topics"])
+            {
                 return Err("matching product context exceeds the delivery bound");
             }
             trimmed = true;
@@ -182,6 +184,20 @@ fn omit_last_regression_checks(topics: &mut Value) -> bool {
             .any(|decision| decision.remove("regressionChecks").is_some())
         {
             topic["sourceClues"]["coverage"] = json!("partial");
+            return true;
+        }
+    }
+    false
+}
+
+fn omit_last_source_clues(topics: &mut Value) -> bool {
+    let Some(topics) = topics.as_array_mut() else {
+        return false;
+    };
+    for topic in topics.iter_mut().rev() {
+        if topic["sourceClues"]["state"] == "current" {
+            topic["sourceClues"] = json!({"state":"unavailable",
+                "reason":"optional source clues omitted at the delivery bound"});
             return true;
         }
     }

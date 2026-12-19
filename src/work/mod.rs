@@ -509,6 +509,18 @@ fn next_from_base(
         }
         return Ok(done);
     }
+    if crate::session_goal::association::codex_conflict_blocks_work(loaded, work) {
+        let mut result = json!({
+            "action":"blocked",
+            "blocker":{"code":"codex_selector_conflict",
+                "detail":"Codex session selectors disagree for this Goal-bound or unproven Work. Inspect its current detail after resolving the host session."},
+            "progress":progress,
+            "warnings":warnings,
+        });
+        result["resolvedActor"] =
+            crate::work::packet::resolved_actor(work, snapshot, &result, &loaded.path)?;
+        return Ok(agent_response(result));
+    }
     let pending_check = current_check_target(snapshot)?;
     let assignment = value["assignments"]
         .as_array()
@@ -525,6 +537,27 @@ fn next_from_base(
         _ => None,
     };
     if let Some(pending) = pending_check.as_ref().filter(|_| stale_check.is_none()) {
+        let ledger = resolve(loaded, work)?;
+        if run::check_observation::replay_refusal_for_pending(
+            loaded,
+            &ledger,
+            snapshot,
+            &pending.target_event_sha256,
+            pending.requirement_id.as_deref(),
+        )
+        .is_err()
+        {
+            let mut result = json!({
+                "action": "blocked",
+                "blocker": {"code":"check_replay_refused",
+                    "detail":"The pending check cannot be replayed with the current binding. Inspect the recorded observation and current tested inputs."},
+                "progress": progress,
+                "warnings": warnings,
+            });
+            result["resolvedActor"] =
+                crate::work::packet::resolved_actor(work, snapshot, &result, &loaded.path)?;
+            return Ok(agent_response(result));
+        }
         let mut result = json!({
             "action": "check",
             "check": pending.value(),

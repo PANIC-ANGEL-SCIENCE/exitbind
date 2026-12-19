@@ -359,6 +359,11 @@ fn r73_legacy_or_pending_work_cannot_infer_goal_absence() {
     // A marker without its exact proof is also insufficient.
     let absent = r73_json(&root, EMPTY, &["work", "detail", &legacy, "--json"]);
     assert_eq!(absent["sections"]["tasks"]["overall"], "unavailable");
+    assert_eq!(absent["effectiveAction"]["state"], "blocked");
+    assert_eq!(
+        absent["effectiveAction"]["blocker"]["code"],
+        "codex_selector_conflict"
+    );
     fs::remove_file(&legacy_marker).unwrap();
     fs::write(&proof, other_proof).unwrap();
     fs::write(
@@ -368,6 +373,166 @@ fn r73_legacy_or_pending_work_cannot_infer_goal_absence() {
     .unwrap();
     let copied = r73_json(&root, EMPTY, &["work", "detail", &work, "--json"]);
     assert_eq!(copied["sections"]["tasks"]["overall"], "unavailable");
+}
+
+#[test]
+fn conflicting_codex_selectors_refuse_new_goal_bound_work_effects() {
+    const OWNER: &[(&str, &str)] = &[("CODEX_THREAD_ID", "r74-owner")];
+    const CONFLICT: &[(&str, &str)] = &[
+        ("CODEX_THREAD_ID", "r74-child"),
+        ("CODEX_SESSION_ID", "r74-owner"),
+    ];
+    let root = project("r74-goal-selector-conflict");
+    r73_json(
+        &root,
+        OWNER,
+        &[
+            "goal",
+            "incorporate",
+            "--goal-id",
+            "r74-fixture",
+            "--goal",
+            "Private fixture goal",
+            "--obligation",
+            "Keep its goal context bound",
+            "--json",
+        ],
+    );
+    let work = r73_begin(&root, OWNER);
+    let lead = r73_json(&root, OWNER, &["work", "detail", &work, "--json"]);
+    let scope = lead["actionForms"]["choices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|choice| choice["label"] == "scoped")
+        .unwrap();
+    assert!(r73_emitted(&root, OWNER, scope, b"scope").status.success());
+    let worker = r73_json(&root, OWNER, &["work", "detail", &work, "--json"]);
+    let assignment = worker["recipient"]["assignment"].as_str().unwrap();
+    let ledger = root.join(format!(".exitbind/runs/work-{}.jsonl", &work[4..]));
+    let before = fs::read(&ledger).unwrap();
+
+    let blocked = r73_json(&root, CONFLICT, &["work", "detail", &work, "--json"]);
+    assert_eq!(blocked["sections"]["tasks"]["overall"], "unavailable");
+    assert!(!blocked.to_string().contains("Private fixture goal"));
+    assert_eq!(blocked["effectiveAction"]["state"], "blocked");
+    assert_eq!(
+        blocked["effectiveAction"]["blocker"]["code"],
+        "codex_selector_conflict"
+    );
+    assert!(blocked["effectiveAction"]["beforeEditing"].is_null());
+    let refused = r73_call(
+        &root,
+        CONFLICT,
+        &[
+            "work",
+            "permit",
+            &work,
+            assignment,
+            "--operation",
+            "fixture edit",
+            "--request-id",
+            "r74-conflicting-permit",
+        ],
+        b"",
+    );
+    assert!(!refused.status.success());
+    assert_eq!(fs::read(&ledger).unwrap(), before);
+
+    let complete = r73_call(
+        &root,
+        OWNER,
+        &[
+            "work",
+            "return",
+            &work,
+            assignment,
+            "--outcome",
+            "completed",
+        ],
+        b"worker result",
+    );
+    assert!(complete.status.success(), "{complete:?}");
+    let before_check = fs::read(&ledger).unwrap();
+    let refused = r73_call(&root, CONFLICT, &["work", "check", &work], b"");
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("no check was launched"));
+    assert_eq!(fs::read(&ledger).unwrap(), before_check);
+    let checked = r73_call(&root, OWNER, &["work", "check", &work], b"");
+    assert!(checked.status.success(), "{checked:?}");
+    let checked_bytes = fs::read(&ledger).unwrap();
+    let replay = r73_call(&root, CONFLICT, &["work", "check", &work], b"");
+    assert!(replay.status.success(), "{replay:?}");
+    assert_eq!(fs::read(&ledger).unwrap(), checked_bytes);
+
+    let reviewer = r73_json(&root, OWNER, &["work", "next", &work, "--full", "--json"]);
+    let reviewed = r73_call(
+        &root,
+        OWNER,
+        &[
+            "work",
+            "return",
+            &work,
+            reviewer["next"]["assignment"].as_str().unwrap(),
+            "--outcome",
+            "approved",
+        ],
+        b"reviewed",
+    );
+    assert!(reviewed.status.success(), "{reviewed:?}");
+    let lead = r73_json(&root, OWNER, &["work", "next", &work, "--full", "--json"]);
+    let accepted = r73_call(
+        &root,
+        OWNER,
+        &[
+            "work",
+            "return",
+            &work,
+            lead["next"]["assignment"].as_str().unwrap(),
+            "--outcome",
+            "accepted",
+        ],
+        b"accepted",
+    );
+    assert!(accepted.status.success(), "{accepted:?}");
+    let terminal = r73_json(&root, CONFLICT, &["work", "detail", &work, "--json"]);
+    assert_eq!(terminal["effectiveAction"]["exists"], false);
+    assert_eq!(terminal["effectiveAction"]["state"], "done");
+
+    let standalone = r73_json(
+        &root,
+        OWNER,
+        &[
+            "work",
+            "begin",
+            "change",
+            "--goal",
+            "standalone fixture",
+            "--check-command",
+            "true",
+            "--review-policy",
+            "required",
+            "--standalone",
+            "--json",
+        ],
+    );
+    let standalone_work = standalone["work"].as_str().unwrap();
+    let detail = r73_json(
+        &root,
+        CONFLICT,
+        &["work", "detail", standalone_work, "--json"],
+    );
+    assert_eq!(detail["effectiveAction"]["state"], "action");
+    assert_eq!(detail["sections"]["tasks"]["overall"], "not_requested");
+    let scope = detail["actionForms"]["choices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|choice| choice["label"] == "scoped")
+        .unwrap();
+    assert!(r73_emitted(&root, CONFLICT, scope, b"standalone scope")
+        .status
+        .success());
 }
 
 #[test]

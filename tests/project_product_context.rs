@@ -309,11 +309,23 @@ fn accepted_rule_and_exception_deliver_revision_bound_regressions() {
         .unwrap();
     assert_eq!(digest, format!("{:x}", Sha256::digest(hashed.to_string())));
 
-    padded["topics"][0]["decisions"][0]["preserve"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!("Keep the original state. ".repeat(8)));
-    write_json(&root, REGISTRY, &padded);
+    let mut required_only_overflow = padded;
+    for index in 0..3 {
+        let mut extra = decision(
+            &format!("required-{index}"),
+            "accepted",
+            &"c".repeat(512),
+            rule,
+            &approved,
+        );
+        extra["reason"] = json!("r".repeat(512));
+        extra["preserve"] = json!(vec!["p".repeat(256); 5]);
+        required_only_overflow["topics"][0]["decisions"]
+            .as_array_mut()
+            .unwrap()
+            .push(extra);
+    }
+    write_json(&root, REGISTRY, &required_only_overflow);
     let overflow = cli(&root, &["project", "context", "--task", ask, "--json"]);
     assert_eq!(
         overflow["productContext"],
@@ -421,6 +433,191 @@ fn accepted_rule_and_exception_deliver_revision_bound_regressions() {
         ],
     );
     assert!(unrelated.get("productContext").is_none());
+}
+
+#[test]
+fn optional_companion_clues_yield_before_required_decisions() {
+    let root = support::temp("product context companion pressure");
+    support::git_topology::repository(&root);
+    for directory in ["docs", "src", "tests"] {
+        fs::create_dir(root.join(directory)).unwrap();
+    }
+    fs::write(
+        root.join("docs/rule.md"),
+        "Ask when pairing is ambiguous.\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("docs/exception.md"),
+        "Reuse a deliberate retry.\n",
+    )
+    .unwrap();
+    fs::write(root.join("src/profile.js"), "export const profile = {};\n").unwrap();
+    let paths = (0..4)
+        .map(|index| format!("tests/pairing-{index}-{}.test.js", "x".repeat(190)))
+        .collect::<Vec<_>>();
+    for path in &paths {
+        fs::write(root.join(path), "// pairing baseline\n").unwrap();
+    }
+    let base = commit(&root, &["docs", "src", "tests"], "Pairing baseline");
+    for path in &paths {
+        fs::write(root.join(path), "// pairing changed\n").unwrap();
+    }
+    let head = commit(&root, &["tests"], "Pairing changes");
+    let goal = "Preserve pairing";
+    cli(
+        &root,
+        &[
+            "setup",
+            "--mode",
+            "portable",
+            "--root",
+            ".",
+            "--scope",
+            "lead,worker,reviewer",
+            "--observe",
+            "docs,src,tests",
+            "--write",
+            "src",
+            "--commands",
+            "true",
+            "--goal",
+            goal,
+            "--check-command",
+            "true",
+            "--review-policy",
+            "required",
+            "--skip-skills",
+            "--apply",
+            "--json",
+        ],
+    );
+    let mut config: Value =
+        serde_json::from_slice(&fs::read(root.join("exitbind.json")).unwrap()).unwrap();
+    config["project"]["productContext"] = json!({"sourcePath": REGISTRY});
+    write_json(&root, "exitbind.json", &config);
+    let mut registry = json!({"version":1,"topics":[{
+        "id":"pairing", "keywords":["pairing"], "decisions":[
+            decision("rule", "accepted", "Ask on ambiguity.", "docs/rule.md", &base),
+            decision("exception", "accepted", "Reuse on deliberate retry.", "docs/exception.md", &base)
+        ]
+    }]});
+    write_json(&root, REGISTRY, &registry);
+    let plain = cli(&root, &["project", "context", "--task", goal, "--json"]);
+    let expected = plain["productContext"]["topics"][0]["decisions"].clone();
+    assert_eq!(expected.as_array().unwrap().len(), 2);
+
+    for count in [1, 4] {
+        registry["topics"][0]["companions"] = json!(vec![json!({"base":base,"head":head}); count]);
+        write_json(&root, REGISTRY, &registry);
+        let response = cli(&root, &["project", "context", "--task", goal, "--json"]);
+        let context = &response["productContext"];
+        assert_eq!(context["state"], "current", "{count}: {context}");
+        assert_eq!(context["topics"][0]["decisions"], expected, "{count}");
+        assert!(serde_json::to_vec(context).unwrap().len() <= 4096);
+        if count == 4 {
+            assert_eq!(context["topics"][0]["sourceClues"]["state"], "unavailable");
+            assert_eq!(
+                context["topics"][0]["sourceClues"]["reason"],
+                "optional source clues omitted at the delivery bound"
+            );
+        }
+    }
+
+    let started = cli(
+        &root,
+        &[
+            "work",
+            "begin",
+            "change",
+            "--goal",
+            goal,
+            "--check-command",
+            "true",
+            "--review-policy",
+            "required",
+            "--standalone",
+            "--detail",
+        ],
+    );
+    let work = started["work"].as_str().unwrap();
+    let scope = started["actionForms"]["choices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|choice| choice["label"] == "scoped")
+        .unwrap();
+    let argv = scope["command"]["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .skip(1)
+        .map(|arg| match arg.as_str().unwrap() {
+            "<REASON>" => "Scoped fixture".to_owned(),
+            value => value.to_owned(),
+        })
+        .collect::<Vec<_>>();
+    let assigned = call(&root, &argv, Some("Preserve both pairing decisions."));
+    assert_eq!(assigned["next"]["role"], "worker");
+    if assigned["currentDelivery"]["requiredContentComplete"] == true {
+        let delivery = &assigned["currentDelivery"];
+        assert_eq!(delivery["recipient"]["role"], "worker");
+        assert_eq!(
+            delivery["recipient"]["assignment"],
+            assigned["next"]["assignment"]
+        );
+        assert_eq!(
+            delivery["instructions"]["productContext"]["topics"][0]["decisions"],
+            expected
+        );
+    } else {
+        let route = [
+            &assigned["full"],
+            &assigned["recovery"],
+            &assigned["transportCompletion"]["recovery"],
+        ]
+        .into_iter()
+        .find(|route| route["readOnly"] == true && route["command"].is_array())
+        .unwrap_or_else(|| panic!("no complete worker detail route: {assigned}"));
+        let command = route["command"].as_array().unwrap();
+        assert_eq!(command[0], env!("CARGO_BIN_EXE_exitbind"));
+        let args = command
+            .iter()
+            .skip(1)
+            .map(|arg| arg.as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        let detail = call(&root, &args, None);
+        assert_eq!(detail["work"], work);
+        assert_eq!(detail["binding"], assigned["current"]["binding"]);
+        assert_eq!(detail["recipient"]["role"], "worker");
+        assert_eq!(
+            detail["recipient"]["assignment"],
+            assigned["next"]["assignment"]
+        );
+        assert_eq!(
+            detail["recipientContext"]["productContext"]["topics"][0]["decisions"],
+            expected
+        );
+    }
+
+    registry["topics"][0]["decisions"][1]["source"]["commit"] = json!("0".repeat(40));
+    write_json(&root, REGISTRY, &registry);
+    let missing = cli(&root, &["project", "context", "--task", goal, "--json"]);
+    let unavailable = &missing["productContext"]["topics"][0]["decisions"][1];
+    assert_eq!(unavailable["id"], "exception");
+    assert_eq!(unavailable["state"], "source_unavailable");
+    assert!(unavailable.get("change").is_none());
+
+    config["agents"]["lead"]["observe"] = json!([REGISTRY, "docs/rule.md", "src", "tests"]);
+    write_json(&root, "exitbind.json", &config);
+    let narrowed = cli(&root, &["project", "context", "--task", goal, "--json"]);
+    let narrowed = &narrowed["productContext"];
+    assert_eq!(
+        narrowed["topics"][0]["decisions"].as_array().unwrap().len(),
+        1
+    );
+    assert!(!narrowed.to_string().contains("exception"));
+    assert!(!narrowed.to_string().contains("Reuse on deliberate retry"));
 }
 
 #[test]

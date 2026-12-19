@@ -63,6 +63,15 @@ fn exercise_stale_reviewer_recovery(basis: Option<&str>, marked: bool, drift: bo
         "tested_inputs_changed"
     );
     assert_eq!(stale["outcomes"], json!(["rework", "blocked"]));
+    let current = f.ok(&["work", "next", &work, "--full", "--json"], b"");
+    let help = &current["residual"]["humanHelp"];
+    assert_eq!(help["nextAction"]["actor"], "reviewer");
+    assert!(!help["nextAction"]["command"]["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|argument| argument == "check"));
+    assert!(help.get("checkInstruction").is_none());
     let detail = f.ok(&["work", "detail", &work, "--json"], b"");
     let choices = detail["actionForms"]["choices"].as_array().unwrap();
     assert_eq!(choices.len(), 2);
@@ -134,7 +143,8 @@ fn exercise_unmarked_stale_check_remains_check_only() {
 
     fs::write(f.root.join("checker.sh"), "printf changed-inputs\\n\n").unwrap();
     let current = f.next(&work);
-    assert_eq!(current["action"], "check");
+    assert_eq!(current["action"], "blocked");
+    assert_eq!(current["blocker"]["code"], "check_replay_refused");
     assert!(current.get("staleEndedCheck").is_none());
     assert!(current.get("outcomes").is_none());
     let before = fs::read(f.ledger(&work)).unwrap();

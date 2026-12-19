@@ -13,6 +13,32 @@ pub(crate) fn check_with_timeout(
     let ledger = resolve(loaded, work)?;
     let snapshot = run::RunSnapshot::capture(loaded, &ledger)?;
     let observation = snapshot.state()["checkObservation"].clone();
+    if !observation.is_object()
+        && crate::session_goal::association::codex_conflict_blocks_work(loaded, work)
+    {
+        let replay = if let Some(pending) = retry_check_target(&snapshot)? {
+            crate::run::check_observation::replay_for_operation(
+                loaded,
+                &ledger,
+                timeout_ms,
+                Some((
+                    &pending.target_event_sha256,
+                    pending.requirement_id.as_deref(),
+                )),
+            )?
+        } else {
+            crate::run::check_observation::committed_replay(loaded, &ledger, timeout_ms)?
+        };
+        let Some(replay) = replay else {
+            return Err(
+                "Codex session selectors disagree for this Work; no check was launched".into(),
+            );
+        };
+        if review_receipt && replay["event"]["reviewReceipt"] != true {
+            return Err("this saved check did not select a reviewer receipt".into());
+        }
+        return finish(loaded, work, &ledger, replay);
+    }
     if observation["state"] == "running" {
         // A live or unverifiable observer keeps the admission as it is. A
         // recorder known to have ended is closed through the ordinary failure

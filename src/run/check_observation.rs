@@ -445,7 +445,7 @@ pub(crate) fn committed_replay(
     replay_for_operation(loaded, ledger, timeout_ms, None)
 }
 
-pub(super) fn replay_for_operation(
+pub(crate) fn replay_for_operation(
     loaded: &Loaded,
     ledger: &str,
     timeout_ms: Option<&str>,
@@ -459,16 +459,61 @@ pub(super) fn replay_for_operation(
     {
         return Ok(None);
     }
-    if claim_path(&path).exists() {
+    let state = reduce_live(loaded, &events)?;
+    let Some(check) = replay_candidate(loaded, &path, &state, &events, timeout_ms, operation)?
+    else {
+        return Ok(None);
+    };
+    super::continuation_effect::recover_observed_check(loaded, ledger, &check)?;
+    Ok(Some(
+        json!({"valid": true, "event": check, "recovered": true}),
+    ))
+}
+
+/// Assess the same replay admission against the already captured Work
+/// snapshot without recovering an operation or executing a check.
+pub(crate) fn replay_refusal_for_pending(
+    loaded: &Loaded,
+    ledger: &str,
+    snapshot: &RunSnapshot,
+    target: &str,
+    requirement_id: Option<&str>,
+) -> Result<(), String> {
+    let path = ledger_path(&loaded.state_root, ledger, false)?;
+    replay_candidate(
+        loaded,
+        &path,
+        snapshot.state(),
+        snapshot.events(),
+        timeout(None)?,
+        Some((target, requirement_id)),
+    )?;
+    Ok(())
+}
+
+fn replay_candidate(
+    loaded: &Loaded,
+    path: &super::ledger::LedgerPath,
+    state: &Value,
+    events: &[Value],
+    timeout_ms: u64,
+    operation: Option<(&str, Option<&str>)>,
+) -> Result<Option<Value>, String> {
+    if events
+        .first()
+        .map_or(true, |start| start["checkObservationProtocol"] != PROTOCOL)
+    {
+        return Ok(None);
+    }
+    if claim_path(path).exists() {
         return Err(
             "run has been superseded; committed replay cannot provide current authority".into(),
         );
     }
-    let state = reduce_live(loaded, &events)?;
     if state["checkObservationProtocol"] != PROTOCOL || state["status"] != "running" {
         return Ok(None);
     }
-    let attested = super::environmental_check::attested(&state);
+    let attested = super::environmental_check::attested(state);
     let Some(check) = events.iter().rev().find(|e| {
         e["action"] == "check"
             && e.get("observationEventSha256").is_some()
@@ -489,26 +534,26 @@ pub(super) fn replay_for_operation(
     };
     let binding = &admission["observation"]["binding"];
     if crate::run_value::validate_check_target(
-        &state,
+        state,
         binding["targetEventSha256"].as_str().unwrap_or(""),
     )
     .is_err()
     {
         return Ok(None);
     }
-    assert_current(loaded, &state)?;
-    let policy = active_check_policy(&state, binding["requirementId"].as_str())?;
+    assert_current(loaded, state)?;
+    let policy = active_check_policy(state, binding["requirementId"].as_str())?;
     if state.get("verificationPreparationProtocol").is_some() {
         let sources = crate::run::verification_preparation::current_checker_sources(
             loaded,
-            &state,
+            state,
             &policy.command,
         )?;
         let operation_id = binding["verificationOperationId"]
             .as_str()
             .ok_or("committed preparation replay has no operation identity")?;
         let preparation =
-            crate::run::verification_preparation::planned(loaded, &state, operation_id, &sources)?
+            crate::run::verification_preparation::planned(loaded, state, operation_id, &sources)?
                 .ok_or("committed preparation replay lost its selected recipe")?;
         if binding["verificationPreparationSha256"] != preparation.sha256()? {
             return Err(
@@ -523,10 +568,10 @@ pub(super) fn replay_for_operation(
     }
     // The result may be returned only while the exact frozen influence remains
     // current, even if an advisory-only field changed after the first check.
-    assert_current(loaded, &state)?;
+    assert_current(loaded, state)?;
     if binding["observerExecutableSha256"] != crate::producer::build_identity()["executableSha256"]
         || admission["producer"] != crate::producer::evidence_for_version(8)
-        || binding["inputsSha256"] != live_inputs(&state)?
+        || binding["inputsSha256"] != live_inputs(state)?
         || binding["configSha256"] != state["configSha256"]
         || binding["subjectSha256"] != state["subject"]["sha256"]
         || binding["checkCommandSha256"] != policy.command_sha256
@@ -534,9 +579,6 @@ pub(super) fn replay_for_operation(
     {
         return Err("committed check replay refused changed binding, policy, configuration or execution limit".into());
     }
-    crate::run::artifact::assert_current(loaded, &state)?;
-    super::continuation_effect::recover_observed_check(loaded, ledger, check)?;
-    Ok(Some(
-        json!({"valid": true, "event": check, "recovered": true}),
-    ))
+    crate::run::artifact::assert_current(loaded, state)?;
+    Ok(Some(check.clone()))
 }

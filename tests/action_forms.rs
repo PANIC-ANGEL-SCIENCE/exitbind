@@ -1680,6 +1680,84 @@ fn public_route_defaults_require_both_flags_to_be_explicitly_false() {
     ));
 }
 
+#[test]
+fn reviewer_with_no_complete_compact_recovery_reports_a_block() {
+    fn deep_path(mut path: PathBuf, length: usize) -> PathBuf {
+        while path.to_str().unwrap().len() < length {
+            let remaining = length - path.to_str().unwrap().len() - 1;
+            assert!(remaining > 0, "fixture root is too long");
+            path.push("x".repeat(remaining.min(220)));
+            fs::create_dir(&path).unwrap();
+        }
+        path
+    }
+
+    let cleanup = support::temp("reviewer-no-complete-route");
+    let root_parent = cleanup.join("project");
+    let executable_parent = cleanup.join("binary");
+    fs::create_dir(&root_parent).unwrap();
+    fs::create_dir(&executable_parent).unwrap();
+    let root = deep_path(root_parent, 3670);
+    let executable = deep_path(executable_parent, 4064).join("exitbind");
+    support::place_executable(
+        std::path::Path::new(env!("CARGO_BIN_EXE_exitbind")),
+        &executable,
+    );
+    let fixture = Fixture::at_with_executable(root, cleanup, executable);
+    let started = fixture.json(
+        &[
+            "work",
+            "begin",
+            "change",
+            "--goal",
+            "review long paths",
+            "--check-command",
+            "true",
+            "--review-policy",
+            "required",
+            "--standalone",
+        ],
+        b"",
+    );
+    let work = started["work"].as_str().unwrap();
+    let scoped = fixture.json(
+        &[
+            "work",
+            "return",
+            work,
+            started["next"]["assignment"].as_str().unwrap(),
+            "--outcome",
+            "scoped",
+        ],
+        b"scope",
+    );
+    fixture.json(
+        &[
+            "work",
+            "return",
+            work,
+            scoped["next"]["assignment"].as_str().unwrap(),
+            "--outcome",
+            "completed",
+        ],
+        b"worker evidence",
+    );
+    fixture.json(&["work", "check", work], b"");
+    let full = fixture.json(&["work", "next", work, "--full", "--json"], b"");
+    assert_eq!(full["next"]["role"], "reviewer");
+    let ledger = format!(
+        ".exitbind/runs/work-{}.jsonl",
+        work.strip_prefix("smw_").unwrap()
+    );
+    let before = fs::read(fixture.root.join(&ledger)).unwrap();
+    let compact = fixture.call(&["work", "next", work, "--json"], b"");
+    assert!(!compact.status.success());
+    assert!(compact.stdout.is_empty(), "{}", text(&compact));
+    assert!(String::from_utf8_lossy(&compact.stderr)
+        .contains("required reviewer detail has no complete route"));
+    assert_eq!(fs::read(fixture.root.join(ledger)).unwrap(), before);
+}
+
 fn step_return_template(step: &Value) -> &Value {
     let forms = &step["effectiveAction"];
     assert_eq!(forms["binding"], step["current"]["binding"], "{step}");

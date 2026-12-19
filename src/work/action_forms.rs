@@ -606,6 +606,11 @@ fn forms(
         return quarantine::project(loaded, work, next, binding);
     }
     let Some(assignment) = next["assignment"].as_str() else {
+        if next["action"] == "blocked" && next["blocker"]["code"].is_string() {
+            return json!({"version":1,"state":next["blocker"]["code"],"binding":binding,
+                "leadChoiceRequired":false,"choices":[],"mechanicalAction":Value::Null,
+                "reason":next["blocker"]});
+        }
         if next["action"] == "done" && next["status"] == "blocked" {
             // A terminal Lead return does not resolve the observation. Keep
             // replacement advice consistent with the execution owner's guard.

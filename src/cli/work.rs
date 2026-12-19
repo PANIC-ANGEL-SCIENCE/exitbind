@@ -1341,6 +1341,21 @@ mod public_step_metadata_tests {
         reconcile_partial_review_detail(&mut value, original.clone());
         assert_eq!(value["effectiveAction"], original);
         assert_eq!(review_detail_path(&value), None);
+        let error = require_review_detail_route(&mut value).unwrap_err();
+        assert!(error.contains("no complete route"));
+
+        value["recovery"] = json!({"readOnly":true,"sameExecutableRequired":false,
+            "sameConfigRequired":false,"command":["/tmp/exitbind","work","detail","w"]});
+        require_review_detail_route(&mut value).unwrap();
+        assert_eq!(value["effectiveAction"]["requiresDetail"], true);
+        assert_eq!(value["effectiveAction"]["detailPath"], "recovery");
+
+        value.as_object_mut().unwrap().remove("effectiveAction");
+        value["next"] = json!({"action":"spawn","role":"reviewer"});
+        require_review_detail_route(&mut value).unwrap();
+        assert!(value.get("effectiveAction").is_none());
+        crate::emitted::omit_commands(&mut value["recovery"]);
+        assert!(require_review_detail_route(&mut value).is_err());
     }
 
     fn scoped_step(available: bool) -> Value {
@@ -2025,9 +2040,7 @@ fn print_compact_read(loaded: &config::Loaded, value: &serde_json::Value) -> Res
             value = consolidated;
         }
     }
-    if let Some(path) = review_detail_path(&value) {
-        mark_review_detail(&mut value, path);
-    }
+    require_review_detail_route(&mut value)?;
     if !fits(&value)? {
         return Err("compact current detail exceeds the response bound".into());
     }
@@ -2071,6 +2084,10 @@ fn review_detail_path(value: &Value) -> Option<&'static str> {
     if !needs_review_detail(value) {
         return None;
     }
+    complete_review_detail_path(value)
+}
+
+fn complete_review_detail_path(value: &Value) -> Option<&'static str> {
     [
         ("recovery", "/recovery"),
         ("full", "/full"),
@@ -2097,6 +2114,30 @@ fn review_detail_path(value: &Value) -> Option<&'static str> {
 fn mark_review_detail(value: &mut Value, path: &str) {
     value["effectiveAction"]["requiresDetail"] = json!(true);
     value["effectiveAction"]["detailPath"] = json!(path);
+}
+
+fn require_review_detail_route(value: &mut Value) -> Result<(), String> {
+    let reviewer_without_action = !value["effectiveAction"].is_object()
+        && ((value["next"]["action"] == "spawn" && value["next"]["role"] == "reviewer")
+            || (value["current"]["action"] == "spawn"
+                && value["current"]["recipient"]["role"] == "reviewer"))
+        && value["currentDelivery"]["requiredContentComplete"] != true;
+    if reviewer_without_action {
+        return complete_review_detail_path(value)
+            .map(|_| ())
+            .ok_or_else(|| {
+                "required reviewer detail has no complete route within the compact response bound"
+                    .to_owned()
+            });
+    }
+    if !needs_review_detail(value) {
+        return Ok(());
+    }
+    let path = review_detail_path(value).ok_or(
+        "required reviewer detail has no complete route within the compact response bound",
+    )?;
+    mark_review_detail(value, path);
+    Ok(())
 }
 
 fn reconcile_partial_review_detail(value: &mut Value, original_action: Value) {
