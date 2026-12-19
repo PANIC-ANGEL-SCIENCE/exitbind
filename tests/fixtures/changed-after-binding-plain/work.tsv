@@ -42,6 +42,8 @@ TypedRunDrift	src/work/mod.rs	semantic harness drift detected after run start (e
 Validation	src/work/mod.rs	work handle is stale or unknown. Inspect the handle before continuing.
 Validation	src/work/mod.rs	work handle is stale or unknown; focus unchanged
 NotARefusal	src/work/packet.rs	Earlier {} evidence no longer applies: the result or tested files changed after it ran. This is not a failure.
+NotARefusal	src/work/packet.rs	inspect the stale evidence and choose a current Lead disposition
+NotARefusal	src/work/packet.rs	review the stale evidence and return rework or blocked
 Identity	src/work/quarantine.rs	an unresolved native Goal admission conflicts with the exact quarantine start; inspect before recovery
 RoutedInText	src/work/quarantine.rs	current action form binding is stale; {route}
 Identity	src/work/quarantine.rs	current native Goal differs from the original Goal associated with old Work
