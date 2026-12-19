@@ -89,6 +89,43 @@ pub(super) fn clean_hashes(
     if !version.status.success() || !supported_version(&version.stdout) {
         return Ok(None);
     }
+
+    let Some(index) = output(
+        root,
+        &["ls-files", "-v", "--stage", "-z", "--cached", "--", "."],
+        MAX_METADATA_BYTES,
+        deadline,
+        budget,
+    )?
+    else {
+        return Ok(None);
+    };
+    if !index.status.success() {
+        return Ok(None);
+    }
+    let index_bytes = index.stdout;
+    let Some(index) = parse_index(&index_bytes) else {
+        return Ok(None);
+    };
+    // Detect ordinary file changes while Git obtains status. A clean status
+    // alone is not evidence for bytes changed after Git inspected them.
+    let mut before_status = BTreeMap::new();
+    for path in paths {
+        budget.check().map_err(str::to_owned)?;
+        if !index.contains_key(path) {
+            continue;
+        }
+        if let Ok(meta) = std::fs::symlink_metadata(root.join(path)) {
+            if meta.is_file() && !meta.file_type().is_symlink() {
+                before_status.insert(path.clone(), Stat::new(&meta));
+            }
+        }
+    }
+    if before_status.is_empty() {
+        // There are no eligible blobs to reuse. The caller hashes the worktree
+        // bytes without spending the observation budget on optional probes.
+        return Ok(None);
+    }
     if !safe_config(root, deadline, budget)? {
         return Ok(None);
     }
@@ -125,37 +162,6 @@ pub(super) fn clean_hashes(
         return Ok(None);
     }
 
-    let Some(index) = output(
-        root,
-        &["ls-files", "-v", "--stage", "-z", "--cached", "--", "."],
-        MAX_METADATA_BYTES,
-        deadline,
-        budget,
-    )?
-    else {
-        return Ok(None);
-    };
-    if !index.status.success() {
-        return Ok(None);
-    }
-    let index_bytes = index.stdout;
-    let Some(index) = parse_index(&index_bytes) else {
-        return Ok(None);
-    };
-    // Detect ordinary file changes while Git obtains status. A clean status
-    // alone is not evidence for bytes changed after Git inspected them.
-    let mut before_status = BTreeMap::new();
-    for path in paths {
-        budget.check().map_err(str::to_owned)?;
-        if !index.contains_key(path) {
-            continue;
-        }
-        if let Ok(meta) = std::fs::symlink_metadata(root.join(path)) {
-            if meta.is_file() && !meta.file_type().is_symlink() {
-                before_status.insert(path.clone(), Stat::new(&meta));
-            }
-        }
-    }
     let Some(status) = output(
         root,
         &[

@@ -1046,7 +1046,11 @@ fn two_integrated_foreign_groups_and_goal_quarantine_preserve_the_unknown() {
     assert_eq!(value(&recorded)["residual"], "quarantined_uncredited");
     let status = c.owner_ok(&["goal", "status", "--json"]);
     let completion = &status["goalProgress"]["journeyCompletion"];
-    assert_eq!(completion["state"], "current", "{completion}");
+    assert_eq!(
+        completion["state"], "current",
+        "journey completion: {completion}; current readiness: {}",
+        status["currentReadiness"]
+    );
     assert_eq!(
         completion["members"]["quarantinedUncredited"], 1,
         "{completion}"
