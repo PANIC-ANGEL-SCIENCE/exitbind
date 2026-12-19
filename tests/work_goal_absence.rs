@@ -221,6 +221,8 @@ fn r73_unbound_work_binding_survives_codex_selector_conflict() {
     let restored = r73_json(&root, CHILD, &["work", "detail", &work, "--json"]);
     assert_eq!(restored["binding"], child["binding"]);
 
+    let ledger = root.join(format!(".exitbind/runs/work-{}.jsonl", &work[4..]));
+    let before_conflicts = fs::read(&ledger).unwrap();
     for selectors in [
         vec![
             ("CODEX_THREAD_ID", " bad-selector"),
@@ -234,6 +236,21 @@ fn r73_unbound_work_binding_survives_codex_selector_conflict() {
     ] {
         let invalid = r73_json(&root, &selectors, &["work", "detail", &work, "--json"]);
         assert_eq!(invalid["sections"]["tasks"]["overall"], "unavailable");
+        if selectors
+            .iter()
+            .any(|(key, _)| *key == "CLAUDE_CODE_SESSION_ID")
+        {
+            assert_eq!(invalid["effectiveAction"]["state"], "blocked");
+            assert_eq!(
+                invalid["effectiveAction"]["blocker"]["code"],
+                "native_selector_conflict"
+            );
+            assert!(invalid["effectiveAction"]["choices"]
+                .as_array()
+                .unwrap()
+                .is_empty());
+        }
+        assert_eq!(fs::read(&ledger).unwrap(), before_conflicts);
     }
     let corrupt_owner = r73_session_root(&root, "r73-child").join("owner.json");
     fs::write(&corrupt_owner, b"malformed owner").unwrap();
@@ -362,7 +379,7 @@ fn r73_legacy_or_pending_work_cannot_infer_goal_absence() {
     assert_eq!(absent["effectiveAction"]["state"], "blocked");
     assert_eq!(
         absent["effectiveAction"]["blocker"]["code"],
-        "codex_selector_conflict"
+        "native_selector_conflict"
     );
     fs::remove_file(&legacy_marker).unwrap();
     fs::write(&proof, other_proof).unwrap();
@@ -381,6 +398,10 @@ fn conflicting_codex_selectors_refuse_new_goal_bound_work_effects() {
     const CONFLICT: &[(&str, &str)] = &[
         ("CODEX_THREAD_ID", "r74-child"),
         ("CODEX_SESSION_ID", "r74-owner"),
+    ];
+    const MIXED: &[(&str, &str)] = &[
+        ("CODEX_THREAD_ID", "r74-owner"),
+        ("CLAUDE_CODE_SESSION_ID", "r74-other-host"),
     ];
     let root = project("r74-goal-selector-conflict");
     r73_json(
@@ -429,9 +450,31 @@ fn conflicting_codex_selectors_refuse_new_goal_bound_work_effects() {
     assert_eq!(blocked["effectiveAction"]["state"], "blocked");
     assert_eq!(
         blocked["effectiveAction"]["blocker"]["code"],
-        "codex_selector_conflict"
+        "native_selector_conflict"
     );
     assert!(blocked["effectiveAction"]["beforeEditing"].is_null());
+    let mixed = r73_json(&root, MIXED, &["work", "detail", &work, "--json"]);
+    assert_eq!(mixed["sections"]["tasks"]["overall"], "unavailable");
+    assert!(!mixed.to_string().contains("Private fixture goal"));
+    assert_eq!(mixed["effectiveAction"]["state"], "blocked");
+    assert_eq!(
+        mixed["effectiveAction"]["blocker"]["code"],
+        "native_selector_conflict"
+    );
+    assert!(mixed["effectiveAction"]["beforeEditing"].is_null());
+    assert!(mixed["effectiveAction"]["choices"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        mixed["recipient"]["assignment"],
+        worker["recipient"]["assignment"]
+    );
+    let mixed_goal = r73_call(&root, MIXED, &["goal", "status", "--json"], b"");
+    assert!(!mixed_goal.status.success());
+    assert!(String::from_utf8_lossy(&mixed_goal.stderr)
+        .contains("conflicting native host session selectors are present"));
+    assert_eq!(fs::read(&ledger).unwrap(), before);
     let refused = r73_call(
         &root,
         CONFLICT,
@@ -535,6 +578,12 @@ fn conflicting_codex_selectors_refuse_new_goal_bound_work_effects() {
     );
     assert_eq!(detail["effectiveAction"]["state"], "action");
     assert_eq!(detail["sections"]["tasks"]["overall"], "not_requested");
+    let mixed_standalone = r73_json(&root, MIXED, &["work", "detail", standalone_work, "--json"]);
+    assert_eq!(mixed_standalone["effectiveAction"]["state"], "action");
+    assert_eq!(
+        mixed_standalone["sections"]["tasks"]["overall"],
+        "not_requested"
+    );
     let scope = detail["actionForms"]["choices"]
         .as_array()
         .unwrap()

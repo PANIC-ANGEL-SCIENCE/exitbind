@@ -488,11 +488,11 @@ fn next_from_projection(
     let mut next = next_from_base(loaded, work, snapshot)?;
     let view = snapshot.inspect_view();
     if next["action"] != "done"
-        && crate::session_goal::association::codex_conflict_blocks_work(loaded, work)
+        && crate::session_goal::association::selector_conflict_blocks_work(loaded, work)
     {
         next["action"] = json!("blocked");
-        next["blocker"] = json!({"code":"codex_selector_conflict",
-            "detail":"Codex session selectors disagree for this Goal-bound or unproven Work. Inspect its current detail after resolving the host session."});
+        next["blocker"] = json!({"code":"native_selector_conflict",
+            "detail":"Native session selectors conflict for this Goal-bound or unproven Work. Inspect its current detail after resolving the host session."});
         next["resolvedActor"] = json!("lead");
         if next["packet"].is_object() {
             let status = snapshot.status_view()?;

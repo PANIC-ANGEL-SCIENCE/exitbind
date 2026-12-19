@@ -46,6 +46,16 @@ fn changed_inputs_block_an_ineligible_replay_before_the_next_worker() {
         Some(b"first worker result"),
     );
     assert_eq!(first["next"]["action"], "check");
+    let fresh_check = fixture.value(&["work", "next", work], None);
+    assert_eq!(fresh_check["next"]["action"], "check");
+    assert_eq!(
+        fresh_check["residual"]["humanHelp"]["nextAction"]["actor"],
+        "exitbind"
+    );
+    assert_eq!(
+        fresh_check["residual"]["humanHelp"]["checkInstruction"]["mode"],
+        "execute_and_record_once"
+    );
     fixture.value(&["work", "check", work], None);
     let current = fixture.value(&["work", "next", work], None);
     assert_eq!(current["next"]["role"], "worker");

@@ -206,6 +206,9 @@ pub(crate) fn current_identity() -> Result<Option<(&'static str, String)>, Strin
         IdentityObservation::CodexConflict { .. } => {
             Err("Codex session selectors disagree; native Goal lookup was declined".into())
         }
+        IdentityObservation::MixedHostConflict => {
+            Err("conflicting native host session selectors are present".into())
+        }
     }
 }
 
@@ -215,6 +218,7 @@ enum IdentityObservation {
     Absent,
     Selected(&'static str, String),
     CodexConflict { thread: String, session: String },
+    MixedHostConflict,
 }
 
 fn observed_identity() -> Result<IdentityObservation, String> {
@@ -225,7 +229,7 @@ fn observed_identity() -> Result<IdentityObservation, String> {
     let codex_present = codex_thread.is_some() || codex_session.is_some();
     let claude_present = claude_session.is_some() || claude_export.is_some();
     if codex_present && claude_present {
-        return Err("conflicting native host session selectors are present".into());
+        return Ok(IdentityObservation::MixedHostConflict);
     }
     if codex_present {
         if let (Some(thread), Some(session)) = (&codex_thread, &codex_session) {
@@ -252,13 +256,13 @@ fn observed_identity() -> Result<IdentityObservation, String> {
     Ok(IdentityObservation::Absent)
 }
 
-pub(crate) fn codex_selector_conflict() -> bool {
+pub(crate) fn selector_conflict_observed() -> bool {
     if CALLBACK_SESSION.with(|slot| slot.borrow().is_some()) {
         return false;
     }
     matches!(
         observed_identity(),
-        Ok(IdentityObservation::CodexConflict { .. })
+        Ok(IdentityObservation::CodexConflict { .. } | IdentityObservation::MixedHostConflict)
     )
 }
 

@@ -523,9 +523,9 @@ fn help(
             next_command,
             "unknown",
         )
-    } else if next["action"] == "blocked" && next["blocker"]["code"] == "codex_selector_conflict" {
+    } else if next["action"] == "blocked" && next["blocker"]["code"] == "native_selector_conflict" {
         (
-            "The Codex session selectors disagree for this Work.".to_owned(),
+            "Native session selectors conflict for this Work.".to_owned(),
             "lead",
             "inspect the Work after resolving the host session".to_owned(),
             command(
@@ -562,6 +562,17 @@ fn help(
             next_command,
             "not_required",
         )
+    } else if next["packet"]["checkObservation"].is_object() {
+        (
+            "The current check observation has not produced a usable result.".to_owned(),
+            "lead",
+            "inspect the observation and follow the current recovery or Lead decision".to_owned(),
+            command(
+                crate::emitted::Route::new(["work", "detail", work, "--json"]),
+                config,
+            ),
+            "not_required",
+        )
     } else if let Some(failed) = targets.iter().find(|target| target["status"] == "failed") {
         let functional_passed = failed["requirementId"].is_string()
             && targets
@@ -578,7 +589,10 @@ fn help(
             next_command,
             "only_if_requirement_changes",
         )
-    } else if let Some(missing) = targets.iter().find(|target| target["status"] == "missing") {
+    } else if let Some(missing) = targets
+        .iter()
+        .find(|target| next["action"] == "check" && target["status"] == "missing")
+    {
         let what = if attested_check(view, missing) {
             format!(
                 "The Lead attested the earlier {} failure environmental; it runs again on the same result.",

@@ -263,6 +263,15 @@ fn timeout_records_failure_then_lead_repair_recheck_required_review_and_acceptan
         assert_eq!(partial["completeness"], "partial");
     }
     assert_eq!(f.next(&work)["action"], "lead_decision");
+    let current = f.ok(&["work", "next", &work, "--full", "--json"], b"");
+    let help = &current["residual"]["humanHelp"];
+    assert_eq!(help["nextAction"]["actor"], "lead");
+    assert!(!help["nextAction"]["command"]["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|argument| argument == "check"));
+    assert!(help.get("checkInstruction").is_none());
     assert_eq!(
         f.events(&work)
             .iter()

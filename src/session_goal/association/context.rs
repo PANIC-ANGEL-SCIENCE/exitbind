@@ -267,10 +267,10 @@ pub(crate) fn context_for_work_readonly(
     context_for_work_with_access(loaded, work, Access::ReadExisting)
 }
 
-/// A conflicting Codex locator cannot authorize a Goal-bound or unproven
+/// Conflicting native locators cannot authorize a Goal-bound or unproven
 /// Work. A durable standalone or proven unassociated start remains usable.
-pub(crate) fn codex_conflict_blocks_work(loaded: &crate::config::Loaded, work: &str) -> bool {
-    super::super::native::codex_selector_conflict()
+pub(crate) fn selector_conflict_blocks_work(loaded: &crate::config::Loaded, work: &str) -> bool {
+    super::super::native::selector_conflict_observed()
         && !matches!(
             context_for_work_readonly(loaded, work).context,
             WorkContext::NotRequested

@@ -14,7 +14,7 @@ pub(crate) fn check_with_timeout(
     let snapshot = run::RunSnapshot::capture(loaded, &ledger)?;
     let observation = snapshot.state()["checkObservation"].clone();
     if !observation.is_object()
-        && crate::session_goal::association::codex_conflict_blocks_work(loaded, work)
+        && crate::session_goal::association::selector_conflict_blocks_work(loaded, work)
     {
         let replay = if let Some(pending) = retry_check_target(&snapshot)? {
             crate::run::check_observation::replay_for_operation(
@@ -31,7 +31,7 @@ pub(crate) fn check_with_timeout(
         };
         let Some(replay) = replay else {
             return Err(
-                "Codex session selectors disagree for this Work; no check was launched".into(),
+                "Native session selectors conflict for this Work; no check was launched".into(),
             );
         };
         if review_receipt && replay["event"]["reviewReceipt"] != true {

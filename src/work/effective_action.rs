@@ -54,7 +54,7 @@ pub(crate) fn project(response: &Value) -> Value {
         || forms["recovery"]["state"] == "blocked"
         || matches!(
             forms["state"].as_str(),
-            Some("check_replay_refused" | "codex_selector_conflict")
+            Some("check_replay_refused" | "native_selector_conflict")
         )
         || matches!(effect, "held" | "unknown" | "uncertain" | "refused")
         || response["projectionError"].is_string()
@@ -81,7 +81,7 @@ pub(crate) fn project(response: &Value) -> Value {
         "detail":if exists { current["details"]["grouped"].clone() } else { Value::Null },
         "requiresDetail":exists && !response["actionForms"].is_object(),
         "warnings":response.get("warnings").or_else(|| response.pointer("/next/warnings")).cloned().unwrap_or(json!([])),
-        "blocker":if matches!(forms["state"].as_str(), Some("check_replay_refused" | "codex_selector_conflict")) { forms["reason"].clone() } else if blocked { response.get("reason").cloned().unwrap_or(json!({"code":"effect_unresolved"})) } else { Value::Null },
+        "blocker":if matches!(forms["state"].as_str(), Some("check_replay_refused" | "native_selector_conflict")) { forms["reason"].clone() } else if blocked { response.get("reason").cloned().unwrap_or(json!({"code":"effect_unresolved"})) } else { Value::Null },
         "source":{"version":1,"owner":"work actionForms/current","location":if response["actionForms"].is_object() { "actionForms" } else if response.get("current").is_some() { "current.actionForm" } else { "next.current.actionForm" }}})
 }
 
