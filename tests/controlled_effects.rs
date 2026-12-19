@@ -3,6 +3,7 @@
 mod support;
 use serde_json::{json, Value};
 use std::{
+    collections::BTreeMap,
     fs,
     io::{BufRead, BufReader, Write},
     os::unix::fs::{MetadataExt, PermissionsExt},
@@ -282,13 +283,13 @@ fn supported_cli_rejects_supplemental_observe_and_attachment_scope_without_mutat
     let provider = f.root.join("must-not-launch");
     fs::write(&provider, "#!/bin/sh\ntouch provider-started\nexit 0\n").unwrap();
     fs::set_permissions(&provider, fs::Permissions::from_mode(0o700)).unwrap();
-    let ledger = fs::read_dir(f.root.join(".exitbind/runs"))
+    let before = fs::read_dir(f.root.join(".exitbind/runs"))
         .unwrap()
         .map(|entry| {
             let path = entry.unwrap().path();
             (path.clone(), fs::read(path).unwrap())
         })
-        .collect::<Vec<_>>();
+        .collect::<BTreeMap<_, _>>();
 
     for (expected, args) in [
         (
@@ -332,8 +333,8 @@ fn supported_cli_rejects_supplemental_observe_and_attachment_scope_without_mutat
                 let path = entry.unwrap().path();
                 (path.clone(), fs::read(path).unwrap())
             })
-            .collect::<Vec<_>>();
-        assert_eq!(current, ledger);
+            .collect::<BTreeMap<_, _>>();
+        assert_eq!(current, before);
     }
 }
 

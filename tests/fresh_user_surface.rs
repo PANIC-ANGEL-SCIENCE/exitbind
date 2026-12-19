@@ -242,12 +242,7 @@ fn a_historical_project_stays_readable_under_its_own_identity() {
     ]);
     assert!(!fresh.project.join("soulmate.json").exists());
     assert!(!fresh.project.join(".soulmate").exists());
-    let runs = fresh.project.join(".exitbind/runs");
-    let ledger = fs::read_dir(runs)
-        .unwrap()
-        .flatten()
-        .map(|entry| fs::read_to_string(entry.path()).unwrap())
-        .collect::<String>();
+    let ledger = fs::read_to_string(support::single_work_ledger(&fresh.project)).unwrap();
     assert!(!ledger.is_empty(), "no new ledger was written");
     for line in ledger.lines() {
         let event: Value = serde_json::from_str(line).unwrap();

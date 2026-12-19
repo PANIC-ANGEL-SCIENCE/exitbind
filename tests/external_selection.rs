@@ -63,13 +63,16 @@ fn explicit_begin_records_the_first_current_work_item() {
         .unwrap();
     assert!(begin.status.success(), "{begin:?}");
     let response: serde_json::Value = serde_json::from_slice(&begin.stdout).unwrap();
-    assert!(response["work"].as_str().unwrap().starts_with("smw_"));
-    assert!(root
-        .join(".exitbind/runs")
-        .read_dir()
+    let token = response["work"]
+        .as_str()
         .unwrap()
-        .next()
-        .is_some());
+        .strip_prefix("smw_")
+        .unwrap();
+    assert_eq!(
+        support::single_work_ledger(&root),
+        root.join(".exitbind/runs")
+            .join(format!("work-{token}.jsonl"))
+    );
     fs::remove_dir_all(root).unwrap();
 }
 

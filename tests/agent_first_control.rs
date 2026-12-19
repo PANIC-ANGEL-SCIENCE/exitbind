@@ -304,13 +304,8 @@ fn checked_facade_hides_protocol_transport_and_preserves_core_binding() {
     assert_no_raw_protocol_fields(&done);
     assert_eq!(done["next"]["action"], "done");
 
-    let ledgers = std::fs::read_dir(fixture.root.join(".exitbind/runs"))
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .collect::<Vec<_>>();
-    assert_eq!(ledgers.len(), 1);
-    assert!(ledgers[0].is_file());
-    let ledger = ledgers[0]
+    let ledger_path = support::single_work_ledger(&fixture.root);
+    let ledger = ledger_path
         .strip_prefix(&fixture.root)
         .unwrap()
         .to_str()
@@ -458,11 +453,7 @@ fn stale_blocked_work_return_cannot_submit_a_fresh_attempt() {
 
     let artifact_dir = fixture.root.join(".exitbind/artifacts");
     let artifacts_before = fs::read_dir(&artifact_dir).unwrap().count();
-    let ledger_path = fs::read_dir(fixture.root.join(".exitbind/runs"))
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .find(|path| path.is_file())
-        .unwrap();
+    let ledger_path = support::single_work_ledger(&fixture.root);
     let events_before = fs::read(&ledger_path).unwrap();
 
     let stale = Fixture::release_return(second, second_stdin);
@@ -616,11 +607,7 @@ fn matched_workflows_measure_protocol_transport_without_product_overclaim() {
     assert_no_raw_protocol_fields(&facade_done);
     assert_eq!(facade_done["next"]["action"], "done");
 
-    let facade_ledger = fs::read_dir(facade.root.join(".exitbind/runs"))
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .find(|path| path.is_file())
-        .unwrap();
+    let facade_ledger = support::single_work_ledger(&facade.root);
     assert_eq!(
         event_trace(&low_level.root.join(ledger)),
         event_trace(&facade_ledger)

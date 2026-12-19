@@ -13,6 +13,23 @@ mod temp_root;
 #[allow(unused_imports)]
 pub use temp_root::{temp, temp_in, TempRoot, KEPT};
 
+/// Select the Work event ledger from a fixture that creates exactly one Work.
+#[allow(dead_code)]
+pub fn single_work_ledger(root: &Path) -> PathBuf {
+    let mut ledgers = std::fs::read_dir(root.join(".exitbind/runs"))
+        .expect("read Work run directory")
+        .map(|entry| entry.expect("read Work run entry").path())
+        .filter(|path| {
+            path.file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.starts_with("work-") && name.ends_with(".jsonl"))
+        });
+    let ledger = ledgers.next().expect("the fixture wrote a Work ledger");
+    assert!(ledgers.next().is_none(), "expected exactly one Work ledger");
+    assert!(ledger.is_file(), "Work ledger is not a file: {ledger:?}");
+    ledger
+}
+
 /// A host can explicitly report unavailable no-Git coverage. By default a
 /// contaminated temporary namespace fails instead of silently skipping tests.
 #[allow(dead_code)]
