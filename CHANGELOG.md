@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.31.35
+
+Release: https://github.com/PANIC-ANGEL-SCIENCE/exitbind/releases/tag/v0.31.35 — the tag sits on this entry's release commit, and the page lists its assets once they are published.
+
+- Preserve required Worker and Reviewer handoff context when optional guidance or stale checks apply, and classify stale Work navigation guidance under structured refusals.
+- Discover affected Rust tests before CI from changed storage writers, readers, helpers and write checks via tooling/repository/checks/affected_rust_tests.py and tooling/repository/ci/test-affected.sh.
+- Keep native Goal routes, argument quoting and bounded summary outputs recoverable across deep paths, non-ASCII text and size limits, binding prepared starts and original reads to the selected journal and scope.
+
 ## 0.31.34
 
 Release: https://github.com/PANIC-ANGEL-SCIENCE/exitbind/releases/tag/v0.31.34 — the tag sits on this entry's release commit, and the page lists its assets once they are published.
