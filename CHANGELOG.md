@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.31.36
+
+Release: https://github.com/PANIC-ANGEL-SCIENCE/exitbind/releases/tag/v0.31.36 — the tag sits on this entry's release commit, and the page lists its assets once they are published.
+
+- Include the 0.31.35 changes: keep required Worker and Reviewer handoffs intact under optional context pressure, find affected Rust tests before CI, and keep native Goal routes and bounded summaries recoverable on long paths.
+- Build the compact Reviewer block fixture from paths that stay within the macOS path limit, so the native macOS release checks can complete.
+
 ## 0.31.35
 
 Release: https://github.com/PANIC-ANGEL-SCIENCE/exitbind/releases/tag/v0.31.35 — the tag sits on this entry's release commit, and the page lists its assets once they are published.

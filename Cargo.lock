@@ -98,7 +98,7 @@ dependencies = [
 
 [[package]]
 name = "exitbind"
-version = "0.31.35"
+version = "0.31.36"
 dependencies = [
  "chrono",
  "libc",
