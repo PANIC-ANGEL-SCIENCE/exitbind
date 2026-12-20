@@ -96,6 +96,7 @@ class Function:
     attrs: str
     inline_module: tuple[str, ...]
     inline_features: tuple[str, ...]
+    parameters: tuple[str, ...]
     body: str
     code: str
 
@@ -119,11 +120,17 @@ def rust_functions(path, source, modules):
             continue
         attrs = attributes(source, code, declaration.start())
         ancestry = [module for module in modules if module[0] < declaration.start() < module[1]]
+        signature = source[declaration.end() - 1:start]
+        parameters = (
+            re.match(r"(?:mut\s+)?(\w+)\s*:", argument)
+            for argument in arguments(signature, 0)
+        )
         yield Function(
             path, declaration[1], code.count("\n", 0, declaration.start()) + 1,
             code.count("\n", 0, finish) + 1, attrs,
             tuple(name for _, _, name, _ in ancestry),
             tuple(feature for _, _, _, features in ancestry for feature in features),
+            tuple(parameter[1] if parameter else "" for parameter in parameters),
             source[start + 1 : finish],
             code[start + 1 : finish],
         )
@@ -346,8 +353,7 @@ def matches_directory(candidate, parent):
     )
 
 
-def directory_reads(function, constants, parents):
-    values = dict(constants.get(function.path, {})) | dict(bindings(function))
+def read_dir_arguments(function):
     for call in CALL.finditer(function.code):
         if call[1] != "read_dir":
             continue
@@ -371,15 +377,26 @@ def directory_reads(function, constants, parents):
         else:
             args = arguments(function.body, call.end() - 1)
             path_arg = args[0] if args else ""
-        if not path_arg:
-            continue
-        for related in referenced_text(path_arg, values):
-            candidates = list(strings(related))
-            if len(candidates) > 1:
-                candidates.append("/".join(candidates))
-            for candidate in candidates:
-                if any(matches_directory(candidate, parent) for parent in parents):
-                    yield candidate
+        if path_arg:
+            yield path_arg
+
+
+def directory_literals(expression, values):
+    for related in referenced_text(expression, values):
+        literals = list(strings(related))
+        if len(literals) > 1:
+            literals.append("/".join(literals))
+        for path in literals:
+            if re.fullmatch(r"[.\w-]+(?:/[.\w-]+)*/?", path) and not {".", ".."} & set(path.split("/")):
+                yield path.rstrip("/")
+
+
+def directory_reads(function, constants, parents):
+    values = dict(constants.get(function.path, {})) | dict(bindings(function))
+    for argument in read_dir_arguments(function):
+        for candidate in directory_literals(argument, values):
+            if any(matches_directory(candidate, parent) for parent in parents):
+                yield candidate
 
 
 def call_graph(functions, modules):
@@ -429,19 +446,23 @@ def depends_on(expression, names):
     return bool(set(re.findall(r"\b[A-Za-z_]\w*\b", mask(expression))) & names)
 
 
-def directory_signals(function, entry_call):
-    """Follow directory-derived bindings to nearby selection and assertions."""
-    names = {entry_call}
+def directory_flows(function, entry_call):
     flows = [(name, expr) for name, expr in bindings(function)]
     flows.extend(
         (item[1], function.body[item.start(2):item.end(2)])
         for item in re.finditer(r"\bfor\s+(\w+)\s+in\s+([^{}]+)\{", function.code)
     )
+    names = {entry_call}
     while True:
         found = names | {name for name, expr in flows if depends_on(expr, names)}
         if found == names:
-            break
+            return flows, names
         names = found
+
+
+def directory_signals(function, entry_call):
+    """Follow directory-derived bindings to nearby selection and assertions."""
+    flows, names = directory_flows(function, entry_call)
     signals = []
     for call in CALL.finditer(function.code):
         if call[1] not in {"assert", "assert_eq", "from_str", "from_slice", entry_call}:
@@ -449,14 +470,16 @@ def directory_signals(function, entry_call):
         args = arguments(function.body, call.end() - 1)
         if call[1] == "assert_eq" and call[2] and len(args) >= 2:
             left, right = args[:2]
-            if any(
-                re.fullmatch(r"[1-9]\d*", expected)
+            count = next((
+                int(expected) for expected, measured in ((left, right), (right, left))
+                if re.fullmatch(r"\d{1,8}", expected)
                 and re.search(r"\.(?:len|count)\s*\(\s*\)", mask(measured))
                 and depends_on(measured, names)
-                for expected, measured in ((left, right), (right, left))
-            ):
-                signals.append((95, "asserts an exact positive entry count"))
-            elif depends_on(left + right, names):
+            ), None)
+            if count is not None:
+                signals.append((95, "asserts an exact positive entry count") if count else
+                               (28, "asserts zero entries at one observation"))
+            elif depends_on(left, names) or depends_on(right, names):
                 signals.append((60, "compares directory-derived state"))
         elif call[1] == "assert" and call[2] and args and depends_on(args[0], names):
             if re.search(r'\.(?:is_some|is_none|is_empty)\s*\(', args[0]):
@@ -468,6 +491,91 @@ def directory_signals(function, entry_call):
             if re.search(r"\.(?:find|next)\s*\(", mask(expression)):
                 signals.append((80, "selects an entry from the directory"))
     return signals
+
+
+def recursive_root_arguments(function, values):
+    """Identify a read of a formal path followed by reads of its children."""
+    if not re.search(r"\.is_dir\s*\(", function.code):
+        return
+    reads = list(read_dir_arguments(function))
+    if not reads:
+        return
+    _, entry_names = directory_flows(function, "read_dir")
+    for call in CALL.finditer(function.code):
+        if call[1] != function.name or call[2]:
+            continue
+        for position, (parameter, argument) in enumerate(
+            zip(function.parameters, arguments(function.body, call.end() - 1))
+        ):
+            if parameter and depends_on(argument, entry_names) and any(
+                depends_on(value, {parameter})
+                for read in reads for value in referenced_text(read, values)
+            ):
+                yield position
+    for loop in re.finditer(
+        r"\bwhile\s+let\s+Some\s*\(\s*(\w+)\s*\)\s*=\s*(\w+)\s*\.\s*pop(?:_front|_back)?\s*\(",
+        function.code,
+    ):
+        directory, stack = loop.groups()
+        if not any(depends_on(read, {directory}) for read in reads) or stack not in values:
+            continue
+        if not any(
+            depends_on(argument, entry_names)
+            for push in re.finditer(rf"\b{stack}\s*\.\s*push(?:_front|_back)?\s*\(", function.code)
+            for argument in arguments(function.body, push.end() - 1)
+        ):
+            continue
+        for position, parameter in enumerate(function.parameters):
+            if parameter and depends_on(values[stack], {parameter}):
+                yield position
+
+
+def recursive_directory_hits(edges, constants, concrete_parents):
+    """Bind recursive walks' arguments at statically resolved call sites."""
+    values = {
+        function: dict(constants.get(function.path, {})) | dict(bindings(function))
+        for function in edges if "read_dir" in function.code
+    }
+    walks = {}
+    for function, bindings_by_name in values.items():
+        for index in recursive_root_arguments(function, bindings_by_name):
+            walks.setdefault(function, {})[index] = (function.name,)
+    calls = {}
+    hits = defaultdict(set)
+    while True:
+        progress = False
+        for caller, callees in edges.items():
+            relevant = {callee.name: callee for callee in callees if callee in walks}
+            if not relevant:
+                continue
+            if caller not in values:
+                values[caller] = dict(constants.get(caller.path, {})) | dict(bindings(caller))
+            if caller not in calls:
+                calls[caller] = [
+                    (call[1], arguments(caller.body, call.end() - 1))
+                    for call in CALL.finditer(caller.code) if not call[2] and
+                    call[1] in {callee.name for callee in callees}
+                ]
+            for name, args in calls[caller]:
+                if name not in relevant:
+                    continue
+                for index, lineage in list(walks[relevant[name]].items()):
+                    if index >= len(args):
+                        continue
+                    argument = args[index]
+                    literals = set(directory_literals(argument, values[caller]))
+                    for path in literals:
+                        if any(parent == path or parent.startswith(path + "/") for parent in concrete_parents):
+                            hits[caller].add((path, lineage))
+                    if not literals:
+                        related = list(referenced_text(argument, values[caller]))
+                        for position, parameter in enumerate(caller.parameters):
+                            if (parameter and position not in walks.get(caller, {}) and
+                                any(depends_on(value, {parameter}) for value in related)):
+                                walks.setdefault(caller, {})[position] = (caller.name, *lineage)
+                                progress = True
+        if not progress:
+            return {function: sorted(found) for function, found in hits.items()}
 
 
 def directory_priority(test, reader, chain):
@@ -487,13 +595,28 @@ def directory_priority(test, reader, chain):
     return max(signals, default=(48, "enumerates directory entries"))
 
 
+def checked_source_root(root):
+    if root.is_symlink() or not root.is_dir():
+        raise ValueError("source root must be a directory, without a root symlink")
+    root = root.resolve()
+    manifest = root / "Cargo.toml"
+    if manifest.is_symlink() or not manifest.is_file():
+        raise ValueError("Cargo.toml must be a regular file inside the source root")
+    for name in ("src", "tests"):
+        directory = root / name
+        if directory.is_symlink() or (directory.exists() and not directory.is_dir()):
+            raise ValueError(f"{name}/ must be a directory inside the source root")
+    return root
+
+
 def discover(root, patch):
+    root = checked_source_root(root)
     changed, fragments = changed_lines(patch)
     manifest = tomllib.loads((root / "Cargo.toml").read_text())
     sources = {}
     for directory in ("src", "tests"):
         for path in sorted((root / directory).rglob("*.rs")):
-            if path.is_symlink():
+            if path.is_symlink() or not path.resolve().is_relative_to(root) or not path.is_file():
                 continue
             with path.open(encoding="utf-8") as reader:
                 header = "".join(reader.readline() for _ in range(8))
@@ -509,6 +632,16 @@ def discover(root, patch):
         changed, constants,
     )
     parents = sorted({path.rsplit("/", 1)[0] for *_, path in writers})
+    exact_readers = {}
+    for path_functions in functions.values():
+        for function in path_functions:
+            directories = sorted(set(directory_reads(function, constants, parents)))
+            if directories:
+                exact_readers[function] = directories
+    # An unknown template component is anchored by a matching exact reader.
+    # Treating it as any possible root makes unrelated walks look relevant.
+    concrete_parents = {parent for parent in parents if "{" not in parent}
+    concrete_parents.update(directory for directories in exact_readers.values() for directory in directories)
     changed_primitives = {
         primitive.split("::")[-1]
         for name in WRITE_APIS
@@ -524,9 +657,8 @@ def discover(root, patch):
         target_functions = [fn for path in modules for fn in functions[path]]
         hits = {}
         for function in target_functions:
-            directories = sorted(set(directory_reads(function, constants, parents)))
-            if directories:
-                hits[function] = ("directory", directories)
+            if function in exact_readers:
+                hits[function] = ("directory", exact_readers[function])
             local_constants = constants.get(function.path, {})
             inventory = []
             for value in strings(" ".join(referenced_text(function.body, local_constants))):
@@ -535,9 +667,18 @@ def discover(root, patch):
                     inventory.append(value)
             if inventory and re.search(r'\.(?:matches|match_indices)\s*\(', function.code):
                 hits[function] = ("source inventory", sorted(set(inventory)))
-        if not hits and not set(modules).intersection(changed):
+        may_walk = bool(concrete_parents) and any(
+            "read_dir" in function.code and ".is_dir" in function.code for function in target_functions
+        )
+        if not hits and not may_walk and not set(modules).intersection(changed):
             continue
         edges = call_graph(target_functions, modules)
+        recursive_hits = recursive_directory_hits(edges, constants, concrete_parents) if may_walk else {}
+        changed_helpers = {
+            function: function.path for function in target_functions
+            if not function.is_test and function.path.startswith("tests/") and
+            any(function.line <= n <= function.end for n in changed.get(function.path, ()))
+        }
         source_readers = {}
         filesystem_readers = {
             function: True for function in target_functions
@@ -557,6 +698,16 @@ def discover(root, patch):
             reasons = []
             if any(test.line <= n <= test.end for n in changed.get(test.path, ())):
                 reasons.append((100, "changed test body", []))
+            for _, chain, path in chains(test, edges, changed_helpers):
+                reasons.append((70, f"calls a changed test helper in {path}", list(chain)))
+            for caller, chain, walks in chains(test, edges, recursive_hits):
+                for directory, lineage in walks:
+                    signals = directory_signals(caller, lineage[0])
+                    if chain:
+                        signals.extend(directory_signals(test, chain[0]))
+                    compares = any(reason == "compares directory-derived state" for _, reason in signals)
+                    reason = "compares a recursive directory snapshot" if compares else "reads a recursive directory snapshot"
+                    reasons.append((72 if compares else 54, f"{directory}: {reason}", [*chain, *lineage]))
             for reader, helper_chain, (kind, found) in chains(test, edges, hits):
                 if kind == "source inventory":
                     if "assert_eq!" in test.code:
@@ -598,8 +749,11 @@ def discover(root, patch):
             "Builds, execution, failure prediction and coverage claims.",
             "Sources outside src/ and tests/, doctests, generated modules, macro expansion and dynamic dispatch.",
             "Full Rust name, type and cfg resolution, including platform gates and compound feature conditions.",
-            "Writes outside the recognized creation/copy APIs, paths not resolved to literal components, and deleted-only readers.",
+            "Writes outside the recognized creation/copy APIs and paths not resolved to literal components.",
+            "Removed readers and test helpers whose diff contains only deletions.",
             "Ambiguous calls, inferred runtime branch conditions, and data flow through aliases or closure arguments.",
+            "Custom walks other than recognized self-recursion and explicit directory worklists.",
+            "Symlinked Rust sources and files outside the selected source root.",
         ],
     }
 
@@ -633,8 +787,8 @@ def main():
     parser.add_argument("--full", action="store_true", help="show all candidates")
     parser.add_argument("--json", action="store_true", help="emit structured output")
     args = parser.parse_args()
-    root = args.root.resolve()
     try:
+        root = checked_source_root(args.root)
         patch = args.patch.read_text(encoding="utf-8") if args.patch else worktree_patch(root, args.base)
         result = discover(root, patch)
     except (OSError, UnicodeError, ValueError) as error:
