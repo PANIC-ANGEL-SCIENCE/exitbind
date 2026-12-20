@@ -12,19 +12,33 @@ const ROWS: [(&str, &str); 3] = [
     ("S3", "The report shows the count."),
 ];
 
+fn shell_word(word: &str) -> String {
+    format!("'{}'", word.replace('\'', "'\"'\"'"))
+}
+
 /// A fresh Git project with the card and its project check script, but no
 /// Exitbind configuration yet.
 fn fresh(label: &str, session: Option<&str>) -> (Project, Outside, String) {
+    fresh_at(label, session, "project", "work/r9/00_TASK.md")
+}
+
+fn fresh_at(
+    label: &str,
+    session: Option<&str>,
+    root_name: &str,
+    card_path: &str,
+) -> (Project, Outside, String) {
     let base = support::temp(label);
-    let root = base.join("project");
-    fs::create_dir(&root).unwrap();
+    let root = base.join(root_name);
+    fs::create_dir_all(&root).unwrap();
     support::git_topology::repository(&root);
-    fs::create_dir_all(root.join("work/r9")).unwrap();
+    let card = root.join(card_path);
+    fs::create_dir_all(card.parent().unwrap()).unwrap();
     fs::create_dir_all(root.join("scripts")).unwrap();
-    fs::write(root.join("work/r9/00_TASK.md"), CARD).unwrap();
+    fs::write(card, CARD).unwrap();
     fs::write(
         root.join("scripts/check.sh"),
-        "set -eu\ntest -s work/r9/00_TASK.md\n",
+        format!("set -eu\ntest -s {}\n", shell_word(card_path)),
     )
     .unwrap();
     let name = root.file_name().unwrap().to_string_lossy().into_owned();
@@ -41,16 +55,34 @@ fn fresh(label: &str, session: Option<&str>) -> (Project, Outside, String) {
     let script = outside.script(
         "run.sh",
         &format!(
-            "set -eu\ncd '{}'\nexec sh ./scripts/check.sh\n",
-            project.root.to_str().unwrap()
+            "set -eu\ncd {}\nexec sh ./scripts/check.sh\n",
+            shell_word(project.root.to_str().unwrap())
         ),
     );
-    (project, outside, format!("sh {script}"))
+    (project, outside, format!("sh {}", shell_word(&script)))
 }
 
 fn setup(project: &Project, check: &str, apply: bool) -> Value {
-    let mut argv = [
+    setup_at(
+        project,
+        check,
+        apply,
         env!("CARGO_BIN_EXE_exitbind"),
+        "work/r9/00_TASK.md",
+        "Ship the R9 parser, store and report",
+    )
+}
+
+fn setup_at(
+    project: &Project,
+    check: &str,
+    apply: bool,
+    executable: &str,
+    card_path: &str,
+    goal: &str,
+) -> Value {
+    let mut argv = [
+        executable,
         "setup",
         "--json",
         "--mode",
@@ -68,14 +100,14 @@ fn setup(project: &Project, check: &str, apply: bool) -> Value {
         "--check-command",
         check,
         "--goal",
-        "Ship the R9 parser, store and report",
+        goal,
         "--review-policy",
         "required",
         "--hosts",
         "codex",
         "--skip-skills",
         "--task-card",
-        "work/r9/00_TASK.md",
+        card_path,
     ]
     .map(str::to_owned)
     .to_vec();
@@ -111,6 +143,42 @@ fn goal_work(argv: &[Vec<String>]) -> Vec<&Vec<String>> {
 fn option<'a>(argv: &'a [String], name: &str) -> Option<&'a str> {
     let index = argv.iter().position(|item| item == name)?;
     argv.get(index + 1).map(String::as_str)
+}
+
+fn exact_value(project: &Project, argv: &[String]) -> Value {
+    let output = project.call_exact_argv(argv);
+    assert!(output.status.success(), "{argv:?}: {output:?}");
+    serde_json::from_slice(&output.stdout).unwrap()
+}
+
+fn restored(route: &Value, invocation: &[String]) -> Vec<String> {
+    let mut argv = route["command"]
+        .as_array()
+        .expect("advertised command")
+        .iter()
+        .map(|word| word.as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    if route["sameExecutableRequired"] == true {
+        argv.insert(0, invocation[0].clone());
+    }
+    if route["sameConfigRequired"] == true {
+        assert_eq!(argv.last().map(String::as_str), Some("--config"));
+        argv.push(option(invocation, "--config").unwrap().to_owned());
+    }
+    argv
+}
+
+fn assert_source(value: &Value, goal: &str, revision: u32, card_path: &str, card: &str) {
+    use sha2::{Digest, Sha256};
+    assert_eq!(value["goalId"], "r9");
+    assert_eq!(value["goal"], goal);
+    assert_eq!(value["revision"], revision);
+    assert_eq!(value["continuation"]["source"]["ref"], card_path);
+    assert_eq!(value["continuation"]["source"]["text"], card);
+    assert_eq!(
+        value["continuation"]["source"]["sha256"],
+        format!("{:x}", Sha256::digest(card.as_bytes()))
+    );
 }
 
 /// Run setup with `--apply`, then exactly its printed argv in order, and
@@ -358,4 +426,365 @@ fn prepared_cover_uses_existing_response_budget_and_reports_omitted_rows() {
     assert!(expanded.status.success(), "{expanded:?}");
     let expanded: Value = serde_json::from_slice(&expanded.stdout).unwrap();
     assert_eq!(expanded["continuation"]["source"]["text"], card);
+}
+
+#[test]
+fn implicit_project_routes_keep_scope_when_a_native_goal_shares_the_id() {
+    let (mut project, _outside, check) = fresh("implicit-project-cover", None);
+    let report = setup(&project, &check, true);
+    let mut routes = printed(&report);
+    let mut cover = routes.remove(0);
+    let mut prepare = routes.remove(0);
+    cover.retain(|word| word != "--project");
+    prepare.retain(|word| word != "--project");
+
+    let summary = exact_value(&project, &cover);
+    let original = restored(&summary["original"], &cover);
+    let before = super::setup_first_work::tree(&project.root);
+    let prepared = exact_value(&project, &prepare);
+    assert_eq!(prepared["contractScope"], "project");
+    assert_eq!(
+        prepared["selectedRequirementIds"],
+        json!(["S1", "S2", "S3"])
+    );
+    assert_eq!(prepared["checker"]["path"], "scripts/check.sh");
+    assert_eq!(super::setup_first_work::tree(&project.root), before);
+    let begin = restored(&prepared["beginRoute"], &prepare)
+        .into_iter()
+        .map(|word| {
+            if word == "<REVIEW_DECISION>" {
+                "required".to_owned()
+            } else {
+                word
+            }
+        })
+        .collect::<Vec<_>>();
+
+    // The native scope now has an independently registered Goal with the
+    // same ID, a different source, and a different obligation.
+    project.set_native_session("goal-same-id-other-context");
+    let other_card = "Retain the native scope's own result.\n";
+    project.file("session.md", other_card);
+    project.value(
+        &[
+            "goal",
+            "incorporate",
+            "--goal-id",
+            "r9",
+            "--goal",
+            "Other Goal",
+        ],
+        None,
+    );
+    project.value(
+        &[
+            "goal",
+            "require",
+            "--goal-id",
+            "r9",
+            "--requirement",
+            "N1",
+            "--obligation",
+            other_card.trim_end(),
+            "--artifact",
+            "session.md",
+        ],
+        None,
+    );
+    let native_summary = project.value(
+        &["goal", "cover", "--goal-id", "r9", "--view", "summary"],
+        None,
+    );
+    let native_original = restored(&native_summary["original"], &cover);
+    let native = exact_value(&project, &native_original);
+    assert_source(&native, "Other Goal", 3, "session.md", other_card);
+
+    let project_before = super::setup_first_work::tree(&project.root);
+    let native_before = project.native_store_snapshot();
+    let expanded = exact_value(&project, &original);
+    assert_source(
+        &expanded,
+        "Ship the R9 parser, store and report",
+        5,
+        "work/r9/00_TASK.md",
+        CARD,
+    );
+    assert_eq!(expanded["eventSha256"], summary["eventSha256"]);
+    for (row, (id, text)) in expanded["requirements"]["requirements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(ROWS)
+    {
+        assert_eq!(
+            (row["id"].as_str(), row["text"].as_str()),
+            (Some(id), Some(text))
+        );
+        assert_eq!(row["revision"], 1);
+    }
+    assert_eq!(
+        expanded["requirements"]["requirements"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    assert_eq!(super::setup_first_work::tree(&project.root), project_before);
+    assert_eq!(project.native_store_snapshot(), native_before);
+
+    let project_session = project.native_session.take();
+    let wrong_scope = project.call_exact_argv(&native_original);
+    assert!(!wrong_scope.status.success(), "{wrong_scope:?}");
+    assert!(!String::from_utf8_lossy(&wrong_scope.stdout).contains(other_card.trim_end()));
+    project.native_session = project_session;
+    assert_eq!(super::setup_first_work::tree(&project.root), project_before);
+    assert_eq!(project.native_store_snapshot(), native_before);
+
+    assert_eq!(option(&begin, "--check-command"), Some(check.as_str()));
+    assert_eq!(option(&begin, "--review-policy"), Some("required"));
+    let started = exact_value(&project, &begin);
+    let work = started["work"].as_str().unwrap();
+    let token = work.strip_prefix("smw_").unwrap();
+    let ledger = fs::read_to_string(
+        project
+            .root
+            .join(format!(".exitbind/runs/work-{token}.jsonl")),
+    )
+    .unwrap();
+    let start: Value = serde_json::from_str(ledger.lines().next().unwrap()).unwrap();
+    assert_eq!(start["reviewPolicy"]["decision"], "required");
+    assert_eq!(start["checkPolicy"]["command"], check);
+    assert_eq!(
+        project
+            .run_entries()
+            .iter()
+            .filter(|path| path.ends_with(".jsonl"))
+            .count(),
+        1
+    );
+    // Ordinary Work may join the current native journey. Its explicit
+    // named coverage still belongs to the project Goal.
+    let native_after_begin = project.status();
+    assert_eq!(native_after_begin["goal"], "Other Goal");
+    assert_eq!(row(&native_after_begin, "N1")["state"], "unmapped");
+    assert_eq!(
+        native_after_begin["continuation"]["source"],
+        native["continuation"]["source"]
+    );
+    let mapped = project.value(&["goal", "status", "--project", "--json"], None);
+    for (id, _) in ROWS {
+        assert_eq!(row(&mapped, id)["support"][0]["mapping"]["work"], work);
+    }
+
+    let project_after = super::setup_first_work::tree(&project.root);
+    let native_after = project.native_store_snapshot();
+    let stale = project.call_exact_argv(&original);
+    assert!(!stale.status.success(), "{stale:?}");
+    let missing = project.call_exact_argv(&original[..original.len() - 1]);
+    assert!(!missing.status.success(), "{missing:?}");
+    assert_eq!(super::setup_first_work::tree(&project.root), project_after);
+    assert_eq!(project.native_store_snapshot(), native_after);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn deep_quoted_goal_routes_execute_with_only_declared_transport_restoration() {
+    // Linux permits this total path length and each component fits NAME_MAX.
+    let deep = "경로 'root' \"path\"/".to_owned() + &("d".repeat(175) + "/").repeat(6);
+    let card_path = "work/r9/자료 'source' \"card\".md";
+    let goal = "목표 'one' and \"two\"";
+    let obligation = "의무 'three' and \"four\".";
+    let (project, _outside, check) = fresh_at("quoted-goal-route", None, &deep, card_path);
+    let card = format!("# Fixture\n\n| Step | Do | Done when |\n| --- | --- | --- |\n| 1 | Check | {obligation} |\n");
+    project.file(card_path, &card);
+    let executable_parent = project._base.join("binary").join(&deep);
+    fs::create_dir_all(&executable_parent).unwrap();
+    let executable = executable_parent.join("exitbind");
+    if fs::hard_link(env!("CARGO_BIN_EXE_exitbind"), &executable).is_err() {
+        fs::copy(env!("CARGO_BIN_EXE_exitbind"), &executable).unwrap();
+    }
+    let executable = executable.to_str().unwrap();
+    let report = setup_at(&project, &check, true, executable, card_path, goal);
+    let printed = printed(&report);
+    let cover = &printed[0];
+    let config_path = project.root.join("exitbind.json");
+    let config = config_path.to_str().unwrap();
+    assert_eq!(
+        cover,
+        &[
+            executable,
+            "goal",
+            "cover",
+            "--goal-id",
+            "r9",
+            "--view",
+            "summary",
+            "--project",
+            "--config",
+            config,
+        ]
+    );
+    let coverage = project.call_exact_argv(cover);
+    assert!(coverage.status.success(), "{coverage:?}");
+    assert!(coverage.stdout.len() <= 8192);
+    let summary: Value = serde_json::from_slice(&coverage.stdout).unwrap();
+    assert_eq!(summary["original"]["sameExecutableRequired"], true);
+    assert_eq!(summary["original"]["sameConfigRequired"], true);
+    let event = summary["eventSha256"].as_str().unwrap();
+    let journal = String::from_utf8(project.goal_journal().unwrap()).unwrap();
+    let sealed_event: Value = serde_json::from_str(journal.lines().last().unwrap()).unwrap();
+    assert_eq!(sealed_event["eventSha256"], event);
+    let original = restored(&summary["original"], cover);
+    assert_eq!(
+        original,
+        [
+            executable,
+            "goal",
+            "status",
+            "--json",
+            "--expected-sha256",
+            event,
+            "--project",
+            "--config",
+            config,
+        ]
+    );
+    let before = super::setup_first_work::tree(&project.root);
+    let expanded = exact_value(&project, &original);
+    assert_source(&expanded, goal, 3, card_path, &card);
+    assert_eq!(expanded["eventSha256"], event);
+    let row = row(&expanded, "S1");
+    assert_eq!(row["text"], obligation);
+    assert_eq!(row["revision"], 1);
+    assert_eq!(row["state"], "unmapped");
+    assert_eq!(summary["omittedRequirements"], 0);
+
+    let shell = report["next"]["commands"][1].as_str().unwrap();
+    let prepared = exact_value(&project, &["/bin/sh".into(), "-c".into(), shell.into()]);
+    assert_eq!(prepared, exact_value(&project, &printed[1]));
+    assert_eq!(prepared["checker"]["path"], "scripts/check.sh");
+    assert_eq!(prepared["contractScope"], "project");
+    assert_eq!(super::setup_first_work::tree(&project.root), before);
+    assert_eq!(
+        restored(&prepared["beginRoute"], &printed[1]),
+        [
+            executable,
+            "work",
+            "begin",
+            "change",
+            "--goal",
+            goal,
+            "--goal-id",
+            "r9",
+            "--requirement",
+            "S1",
+            "--artifact",
+            "scripts/check.sh",
+            "--check-command",
+            check.as_str(),
+            "--review-policy",
+            "<REVIEW_DECISION>",
+            "--detail",
+            "--project-goal",
+            "--config",
+            config,
+        ]
+    );
+    eprintln!(
+        "deep Goal summary: {} bytes including newline",
+        coverage.stdout.len()
+    );
+}
+
+#[test]
+fn goal_summary_measures_the_current_omission_count_at_the_response_boundary() {
+    let size = |value: &Value| serde_json::to_vec_pretty(value).unwrap().len() + 1;
+    for limit_case in [8191, 8192, 8193] {
+        let (project, _outside, check) = fresh("goal-summary-boundary", None);
+        let config_path = project.root.join("exitbind.json");
+        let config = config_path.to_str().unwrap();
+        let executable = env!("CARGO_BIN_EXE_exitbind");
+        let event = "0".repeat(64);
+        let suffix = [
+            "goal",
+            "status",
+            "--json",
+            "--expected-sha256",
+            &event,
+            "--project",
+            "--config",
+        ];
+        let full = [&[executable][..], &suffix, &[config]].concat();
+        let without_config = &full[..full.len() - 1];
+        let without_executable = &full[1..];
+        let (argv, needs_executable, needs_config) = [
+            (full.as_slice(), false, false),
+            (without_config, false, true),
+            (without_executable, true, false),
+            (&suffix[..], true, true),
+        ]
+        .into_iter()
+        .find(|(argv, _, _)| serde_json::to_vec(argv).unwrap().len() <= 1024)
+        .unwrap();
+        let mut texts = vec![format!("경계 'one' {}", "\"x".repeat(275)); 6];
+        texts.push("Seventh row.".into());
+        texts.resize(16, "Later row.".into());
+        let source = json!({"ref":"work/r9/00_TASK.md", "sha256":"0".repeat(64)});
+        let mut shape = json!({
+            "kind":"goal_coverage_summary", "goalId":"r9", "coverageConfirmed":true,
+            "eventSha256":event, "requirementCount":16, "omittedRequirements":9,
+            "original":{"command":argv, "sameExecutableRequired":needs_executable,
+                "sameConfigRequired":needs_config, "readOnly":true, "expectedEventSha256":event,
+                "meaning":"complete current Goal record; a changed event is refused"},
+            "requirements":texts.iter().take(7).enumerate().map(|(n,text)| json!({
+                "id":format!("S{}", n + 1), "revision":1, "text":text, "source":source
+            })).collect::<Vec<_>>()
+        });
+        let mut remaining = limit_case - size(&shape);
+        for (n, text) in texts.iter_mut().take(7).enumerate() {
+            let padding = remaining.min(1024 - text.len());
+            text.push_str(&"x".repeat(padding));
+            shape["requirements"][n]["text"] = json!(text);
+            remaining -= padding;
+        }
+        assert_eq!(size(&shape), limit_case);
+        let mut card =
+            String::from("# Fixture\n\n| Step | Do | Done when |\n| --- | --- | --- |\n");
+        for (n, text) in texts.iter().enumerate() {
+            card.push_str(&format!("| {} | Check | {text} |\n", n + 1));
+        }
+        project.file("work/r9/00_TASK.md", &card);
+        let cover = printed(&setup(&project, &check, true)).remove(0);
+        let output = project.call_exact_argv(&cover);
+        assert!(output.status.success(), "{output:?}");
+        let summary: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert!(output.stdout.len() <= 8192);
+        let included = if limit_case <= 8192 {
+            assert_eq!(output.stdout.len(), limit_case);
+            7
+        } else {
+            6
+        };
+        assert_eq!(summary["omittedRequirements"], 16 - included);
+        assert_eq!(summary["requirements"].as_array().unwrap().len(), included);
+        let expanded = exact_value(&project, &restored(&summary["original"], &cover));
+        assert_source(
+            &expanded,
+            "Ship the R9 parser, store and report",
+            18,
+            "work/r9/00_TASK.md",
+            &card,
+        );
+        let decoded = expanded["continuation"]["requirements"].as_array().unwrap();
+        assert_eq!(decoded.len(), texts.len());
+        for (n, (requirement, expected)) in decoded.iter().zip(&texts).enumerate() {
+            assert_eq!(requirement["id"], format!("S{}", n + 1));
+            assert_eq!(requirement["revision"], 1);
+            assert_eq!(requirement["text"].as_str(), Some(expected.as_str()));
+        }
+        eprintln!(
+            "Goal summary from {limit_case} bytes: {} final bytes, {included} listed",
+            output.stdout.len()
+        );
+    }
 }

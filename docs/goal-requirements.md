@@ -242,6 +242,14 @@ acceptance and the next available action. States distinguish `unmapped`, `pendin
 are separate. A fresh CLI process can inspect this same saved state; it does not
 renew a grant or change a Work's review choice.
 
+`goal cover --view summary` reports the number of omitted requirement rows.
+Run its `original.command` to read the whole record at the expected event.
+Restore the executable and configuration value from the original invocation
+only when `sameExecutableRequired` or `sameConfigRequired` asks for it.
+The route explicitly selects a project Goal, including when the cover command
+selected that scope by default. A conversation Goal still requires its owning
+session. Expansion refuses a changed event.
+
 The Goal's short text (`goalProgress.systemText`, also printed by Work
 commands, the `setup --apply` response as `goalText`, and the SessionStart
 hook) ends with two facts. For a native conversation Goal it states the

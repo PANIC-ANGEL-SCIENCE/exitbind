@@ -150,8 +150,7 @@ struct Config {
     display: String,
 }
 
-/// A route rendered within a byte budget: the longest argv that fits, and
-/// whether the reader must add the executable or the configuration.
+/// A rendered route and the flags for restoring its executable and configuration.
 #[derive(Clone, Debug)]
 pub(crate) struct Bounded {
     argv: Value,
@@ -314,11 +313,22 @@ impl Route {
         argv
     }
 
-    /// The longest form of this route within `budget` JSON bytes: complete,
-    /// then without the configuration value, then without the executable,
-    /// then neither; the flags say what the reader must add back.
+    /// Prefer a form within `budget` compact JSON bytes. Legacy consumers
+    /// keep the transport-free suffix even when it exceeds that preference.
+    /// Use `within_limit` when the caller requires a strict size guarantee.
     pub(crate) fn within(&self, budget: usize) -> Bounded {
+        self.within_limit(budget).unwrap_or_else(|| Bounded {
+            argv: json!(self.partial_suffix()),
+            same_config: self.config.is_some(),
+            same_executable: true,
+        })
+    }
+
+    /// Return a complete or exactly restorable form within `budget` compact
+    /// JSON bytes, or `None` when even the transport-free suffix is too large.
+    pub(crate) fn within_limit(&self, budget: usize) -> Option<Bounded> {
         let suffix = self.partial_suffix();
+        let needs_config = self.config.is_some();
         let config = self.config.as_ref().and_then(|config| config.exact.clone());
         let executable = self.executable().ok();
         let fits = |argv: &[String]| {
@@ -339,21 +349,21 @@ impl Route {
                 let mut complete = argv.clone();
                 complete.push(config.clone());
                 if fits(&complete) {
-                    return bounded(complete, false, false);
+                    return Some(bounded(complete, false, false));
                 }
             }
             if fits(&argv) {
-                return bounded(argv, true, false);
+                return Some(bounded(argv, needs_config, false));
             }
         }
         if let Some(config) = config.as_ref() {
             let mut with_config = suffix.clone();
             with_config.push(config.clone());
             if fits(&with_config) {
-                return bounded(with_config, false, true);
+                return Some(bounded(with_config, false, true));
             }
         }
-        bounded(suffix, true, true)
+        fits(&suffix).then(|| bounded(suffix, needs_config, true))
     }
 
     /// The route as one shell line: every word quoted as one shell word, the
@@ -503,6 +513,12 @@ mod tests {
             json!(["work", "next", "smw_1", "--config"])
         );
         assert!(narrow.needs_config() && narrow.needs_executable());
+        let shortest = serde_json::to_vec(narrow.argv_value()).unwrap().len();
+        assert_eq!(shortest, 34);
+        assert!(route.within_limit(10).is_none());
+        assert!(route.within_limit(shortest - 1).is_none());
+        let exact = route.within_limit(shortest).unwrap();
+        assert_eq!(exact.argv_json(), narrow.argv_json());
         assert!(route
             .shell_text()
             .ends_with(" work next smw_1 --config /c/exitbind.json"));

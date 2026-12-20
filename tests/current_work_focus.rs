@@ -50,16 +50,9 @@ fn begin(root: &Path, goal: &str) -> Value {
 }
 
 fn run_files(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
-    let mut entries = fs::read_dir(root.join(".exitbind/runs"))
-        .unwrap()
-        .map(|entry| {
-            let path = entry.unwrap().path();
-            let bytes = fs::read(&path).unwrap();
-            (path, bytes)
-        })
-        .collect::<Vec<_>>();
-    entries.sort();
-    entries
+    support::directory_file_snapshot(&root.join(".exitbind/runs"))
+        .into_iter()
+        .collect()
 }
 
 fn assert_plain_work_files(root: &Path, work: &str, files: &[(PathBuf, Vec<u8>)]) {
@@ -437,6 +430,50 @@ fn default_resume_unreadable_result_has_exact_read_only_candidate_route() {
     assert_eq!(command[5], "--config");
     assert_eq!(command[6], root.join("exitbind.json").to_str().unwrap());
     fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn ledger_reader_rejects_missing_wrong_and_multiple_ledgers() {
+    let root = project("exact-ledger-reader");
+    let started = begin(&root, "task");
+    let work = started["work"].as_str().unwrap();
+    let ledger = support::single_work_ledger(&root, work);
+    let foreign = ledger.with_file_name(format!("work-{}.jsonl", "a".repeat(64)));
+    let bytes = fs::read(&ledger).unwrap();
+    assert_ne!(ledger, foreign);
+
+    fs::remove_file(&ledger).unwrap();
+    assert!(std::panic::catch_unwind(|| support::single_work_ledger(&root, work)).is_err());
+
+    fs::write(&foreign, &bytes).unwrap();
+    assert!(std::panic::catch_unwind(|| support::single_work_ledger(&root, work)).is_err());
+
+    fs::write(&ledger, bytes).unwrap();
+    assert!(std::panic::catch_unwind(|| support::single_work_ledger(&root, work)).is_err());
+    fs::remove_file(foreign).unwrap();
+    assert_eq!(support::single_work_ledger(&root, work), ledger);
+}
+
+#[test]
+fn run_storage_snapshot_detects_a_companion_only_change() {
+    let root = project("companion-snapshot");
+    let started = begin(&root, "task");
+    let work = started["work"].as_str().unwrap();
+    let ledger = support::single_work_ledger(&root, work);
+    let companion = ledger.with_extension("no-native-admission.json");
+    let before = run_files(&root);
+    assert_plain_work_files(&root, work, &before);
+
+    let ledger_bytes = fs::read(&ledger).unwrap();
+    let companion_bytes = fs::read(&companion).unwrap();
+    fs::write(&companion, b"changed companion only").unwrap();
+    let after = run_files(&root);
+    assert_eq!(fs::read(&ledger).unwrap(), ledger_bytes);
+    assert_eq!(after.len(), before.len());
+    assert_ne!(after, before);
+
+    fs::write(companion, companion_bytes).unwrap();
+    assert_eq!(run_files(&root), before);
 }
 
 #[test]

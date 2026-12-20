@@ -164,6 +164,21 @@ Run a selected integration target with the shared verification preparation:
 ./scripts/test-focused.sh --test work_admission_return pre_return::selected_test_name -- --exact
 ```
 
+Use Python 3.11 or later to list likely affected tests for a Rust storage change.
+
+```sh
+./tooling/repository/ci/test-affected.sh --base origin/main --discover
+./tooling/repository/ci/test-affected.sh --base origin/main --discover --full
+```
+
+The source scan follows file writes, directory readers and their helpers,
+and source assertions that count write operations. It prints Cargo test
+names, targets, required features, file locations and the reason for each
+candidate. Discovery runs without Cargo. The regular affected-target check
+still determines which targets run. To inspect an exported source tree,
+give `tooling/repository/checks/affected_rust_tests.py` the tree's
+`--root` and its `--patch`. Use `--full --json` to save all candidates.
+
 Run every target a change affects, each with the features it needs:
 
 ```sh

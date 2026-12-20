@@ -27,7 +27,11 @@ pub(crate) fn cover_summary(
     if project {
         original = original.words(["--project"]);
     }
-    let mut original = route(loaded, original);
+    let mut original = original
+        .config(&loaded.path)
+        .within_limit(crate::work::compact::CONTINUATION_ARGV_BYTES)
+        .ok_or("the exact Goal recovery route exceeds the argument budget")?
+        .command_json();
     original["readOnly"] = json!(true);
     original["expectedEventSha256"] = json!(event);
     original["meaning"] = json!("complete current Goal record; a changed event is refused");
@@ -35,13 +39,14 @@ pub(crate) fn cover_summary(
         "eventSha256":event, "coverageConfirmed":goal.source.coverage_confirmed,
         "requirementCount":goal.requirements.len(),"omittedRequirements":goal.requirements.len(),
         "requirements":[], "original":original});
-    for item in &goal.requirements {
+    for (index, item) in goal.requirements.iter().enumerate() {
         summary["requirements"]
             .as_array_mut()
             .expect("requirements array")
             .push(json!({
             "id":item.id, "revision":item.revision,"text":item.text,
             "source":{"ref":item.source.reference,"sha256":item.source.sha256}}));
+        summary["omittedRequirements"] = json!(goal.requirements.len() - index - 1);
         if !crate::presentation::json_output::fits(
             &summary,
             crate::work::compact::MAX_RESPONSE_BYTES,
@@ -50,16 +55,10 @@ pub(crate) fn cover_summary(
                 .as_array_mut()
                 .expect("requirements array")
                 .pop();
+            summary["omittedRequirements"] = json!(goal.requirements.len() - index);
             break;
         }
     }
-    summary["omittedRequirements"] = json!(
-        goal.requirements.len()
-            - summary["requirements"]
-                .as_array()
-                .expect("requirements array")
-                .len()
-    );
     if !crate::presentation::json_output::fits(&summary, crate::work::compact::MAX_RESPONSE_BYTES)?
     {
         return Err("goal coverage summary exceeds the existing response budget".into());

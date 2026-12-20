@@ -511,6 +511,29 @@ fn root_checks_and_private_writes_live_in_the_helper_and_the_writer() {
     }
 }
 
+#[test]
+fn work_companion_inventory_detects_an_unapproved_write() {
+    let companion = "src/session_goal/association/companion.rs";
+    let source = strip_test_modules(&fs::read_to_string(manifest().join(companion)).unwrap());
+    let allowed = counted(OTHER_WRITES)[companion];
+    let plain_start = source
+        .split_once("pub(crate) fn write_no_admission(")
+        .unwrap()
+        .1
+        .split_once("pub(super) fn")
+        .unwrap()
+        .0;
+    assert!(plain_start.contains("companion_path_with_suffix(work, NO_ADMISSION_MARKER_SUFFIX)"));
+    let compact: String = plain_start.split_whitespace().collect();
+    assert!(compact.contains("secure_create_new(&loaded.state_root,&marker,"));
+    assert_eq!(writes(&source), allowed);
+
+    let unexpected = format!(
+        "{source}\nfn unexpected(path: &Path) {{ std::fs::write(path, b\"unapproved\").unwrap(); }}"
+    );
+    assert_eq!(writes(&unexpected), allowed + 1);
+}
+
 /// The P3 scan reads production code by extent: a write or root comparison
 /// after a test module that holds brace literals is counted, the ones inside
 /// it are not; every write spelling counts.

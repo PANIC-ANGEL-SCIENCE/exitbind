@@ -183,6 +183,7 @@ pub(super) fn command(l: &config::Loaded, a: &Arguments) -> Result<(), String> {
             args::assert_positionals("goal prepare", a, 1)?;
             let scope = journal_scope(l, a, false)?;
             scope.require_owner_or_project()?;
+            let project_selected = !scope.is_session();
             let goal_id = option(a, "goal-id", "goal prepare requires --goal-id ID")?;
             let ids = option(a, "requirement", "goal prepare requires --requirement IDs")?;
             let command = option(
@@ -236,7 +237,7 @@ pub(super) fn command(l: &config::Loaded, a: &Arguments) -> Result<(), String> {
             // the route omits the flag and the response says why.
             let journey_omitted = if !integration {
                 None
-            } else if a.flags.contains_key("project") {
+            } else if project_selected {
                 Some("the project Goal is selected; journey integration freezes the conversation Goal's members".to_owned())
             } else {
                 crate::session_goal::journey::prepare(l, Some(&prepared.basis), checker, command)
@@ -275,7 +276,7 @@ pub(super) fn command(l: &config::Loaded, a: &Arguments) -> Result<(), String> {
             if let Some(basis) = a.options.get("basis") {
                 begin = begin.words(["--basis", basis.as_str()]);
             }
-            if a.flags.contains_key("project") {
+            if project_selected {
                 begin = begin.words(["--project-goal"]);
             }
             let route = if corrected_integration && journey_omitted.is_some() {
@@ -352,7 +353,7 @@ pub(super) fn command(l: &config::Loaded, a: &Arguments) -> Result<(), String> {
                 print_json(&crate::session_goal::requirements::cover_summary(
                     l,
                     &record,
-                    a.flags.contains_key("project"),
+                    !scope.is_session(),
                 )?)
             } else {
                 print_json(&record)

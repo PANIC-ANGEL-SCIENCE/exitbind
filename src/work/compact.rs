@@ -254,8 +254,13 @@ fn rebudget_route(route: &mut Value, argv_key: &str, config_path: &Path) {
 /// A read route with its configuration, bounded for a compact response:
 /// `{"command", "sameConfigRequired", "sameExecutableRequired"}`.
 pub(crate) fn continuation_route(config_path: &Path, route: Route) -> Value {
-    route.config(config_path).within(1024).command_json()
+    route
+        .config(config_path)
+        .within(CONTINUATION_ARGV_BYTES)
+        .command_json()
 }
+
+pub(crate) const CONTINUATION_ARGV_BYTES: usize = 1024;
 
 /// Use the existing read-only continuation owner when the inline view is too
 /// large for a compact Work response; never truncate its contents or argv.
