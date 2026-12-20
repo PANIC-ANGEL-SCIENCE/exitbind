@@ -249,8 +249,9 @@ only when `sameExecutableRequired` or `sameConfigRequired` asks for it.
 When `sameConfigDiscoveryRequired` is true, use the original working directory
 and configuration discovery environment.
 The route explicitly selects a project Goal, including when the cover command
-selected that scope by default. A conversation Goal still requires its owning
-session. Expansion refuses a changed event.
+selected that scope by default. A conversation Goal route binds its original
+owner and journal, including the journal's storage location. Expansion refuses
+a changed event or selection even if another journal has identical Goal bytes.
 
 The Goal's short text (`goalProgress.systemText`, also printed by Work
 commands, the `setup --apply` response as `goalText`, and the SessionStart

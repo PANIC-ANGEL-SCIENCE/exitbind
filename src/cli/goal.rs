@@ -356,7 +356,7 @@ pub(super) fn command(l: &config::Loaded, a: &Arguments) -> Result<(), String> {
                 print_json(&crate::session_goal::requirements::cover_summary(
                     l,
                     &record,
-                    !scope.is_session(),
+                    &scope,
                     a.options.contains_key("config"),
                 )?)
             } else {

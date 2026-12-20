@@ -115,7 +115,7 @@ pub(crate) fn prepare_start(
     prepare_inner(request, false, native)
 }
 
-fn native_scope_digest(scope: &super::super::native::Scope) -> Result<String, String> {
+pub(super) fn native_scope_digest(scope: &super::super::native::Scope) -> Result<String, String> {
     scope.require_owner()?;
     let (Some(session), Some(owner)) = (&scope.session, &scope.owner) else {
         return Err("prepared named Work requires its original native Goal journal".into());

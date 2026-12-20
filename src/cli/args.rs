@@ -34,6 +34,7 @@ const VALUE_OPTIONS: &[&str] = &[
     "duration-ms",
     "events",
     "expected-event-sha256",
+    "expected-scope-sha256",
     "expected-sha256",
     "event",
     "external-scope",

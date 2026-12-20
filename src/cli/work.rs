@@ -2551,7 +2551,12 @@ pub(super) fn work_command(l: &config::Loaded, a: &Arguments) -> Result<(), Stri
                 let prepared = named.as_ref().expect("validated named preparation");
                 let scope = named_scope.as_ref().expect("validated named scope");
                 if *binding != prepared.begin_binding(l, scope, check_command, journey_integration)? {
-                    return Err("Goal preparation changed or selects a different context; run goal prepare again before starting Work".into());
+                    let mut read = crate::emitted::Route::new(["goal", "status", "--json"]);
+                    if project_goal {
+                        read = read.words(["--project"]);
+                    }
+                    let next = read.config(&l.path).shell_text();
+                    return Err(format!("Goal preparation changed or selects a different context; read the current Goal with `{next}` before preparing Work"));
                 }
                 if prepared.corrected_integration && review_policy != Some("required") {
                     return Err("this prepared Goal integration requires independent review".into());

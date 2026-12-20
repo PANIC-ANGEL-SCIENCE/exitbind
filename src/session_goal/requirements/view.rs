@@ -34,11 +34,31 @@ pub(crate) fn bounded_goal_route(
     })
 }
 
+/// Bind original recovery to both the native journal and its actual store.
+/// A different store can contain the same event and the same owner identity.
+pub(crate) fn original_native_scope_digest(
+    scope: &super::super::native::Scope,
+) -> Result<String, String> {
+    let journal = work::native_scope_digest(scope)?;
+    let root = scope
+        .root
+        .canonicalize()
+        .map_err(|error| format!("Goal journal scope is unavailable: {error}"))?;
+    let root = root
+        .to_str()
+        .ok_or("Goal journal scope is not valid UTF-8")?;
+    Ok(hash::value(&json!({
+        "kind":"exitbind.goal-original-native-scope.v1",
+        "journal":journal,
+        "root":root,
+    })))
+}
+
 /// A prepared-action response; the sealed record and its source stay intact.
 pub(crate) fn cover_summary(
     loaded: &Loaded,
     record: &Value,
-    project: bool,
+    scope: &super::super::native::Scope,
     explicit_config: bool,
 ) -> Result<Value, String> {
     let goal = Goal::read(record)?;
@@ -49,14 +69,24 @@ pub(crate) fn cover_summary(
         .as_str()
         .ok_or("goal event identity unavailable")?;
     let mut original = Route::new(["goal", "status", "--json", "--expected-sha256", event]);
-    if project {
+    let native = if scope.is_session() {
+        let binding = original_native_scope_digest(scope)?;
+        original = original.words(["--expected-scope-sha256", binding.as_str()]);
+        Some(binding)
+    } else {
         original = original.words(["--project"]);
-    }
+        None
+    };
     let mut original = bounded_goal_route(loaded, &original, explicit_config)
         .ok_or("the exact Goal recovery route exceeds the argument budget")?;
     original["readOnly"] = json!(true);
     original["expectedEventSha256"] = json!(event);
-    original["meaning"] = json!("complete current Goal record; a changed event is refused");
+    original["meaning"] = if let Some(binding) = native {
+        original["expectedScopeSha256"] = json!(binding);
+        json!("complete current Goal record; a changed event or native journal is refused")
+    } else {
+        json!("complete current Goal record; a changed event is refused")
+    };
     let mut summary = json!({"kind":"goal_coverage_summary", "goalId":record["goalId"],
         "eventSha256":event, "coverageConfirmed":goal.source.coverage_confirmed,
         "requirementCount":goal.requirements.len(),"omittedRequirements":goal.requirements.len(),

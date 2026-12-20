@@ -1156,3 +1156,72 @@ fn prepared_native_work_with_missing_companions_cannot_map_to_a_project_goal() {
     let project_current = project.value(&["goal", "status", "--project", "--json"], None);
     assert_eq!(row(&project_current, "S1")["mapped"], false);
 }
+
+#[test]
+fn native_original_read_refuses_identical_events_from_other_journals() {
+    let root_name = if cfg!(target_os = "linux") {
+        ("j".repeat(175) + "/").repeat(6) + "project"
+    } else {
+        "project".to_owned()
+    };
+    let source = "work/r9/00_TASK.md";
+    let (mut project, _outside, check) = fresh_at(
+        "native-original-scope",
+        Some("native-original-a"),
+        &root_name,
+        source,
+    );
+    let goal = "Ship the R9 parser, store and report";
+    let cover = printed(&setup(&project, &check, true)).remove(0);
+    let summary = exact_value(&project, &cover);
+    let original = restored(&summary["original"], &cover);
+    let event = summary["eventSha256"].as_str().unwrap();
+    let scope = summary["original"]["expectedScopeSha256"].as_str().unwrap();
+    assert_eq!(option(&original, "--expected-sha256"), Some(event));
+    assert_eq!(option(&original, "--expected-scope-sha256"), Some(scope));
+    assert_eq!(option(&original, "--config"), option(&cover, "--config"));
+    if cfg!(target_os = "linux") {
+        assert_eq!(summary["original"]["sameConfigRequired"], true);
+    }
+    assert!(
+        serde_json::to_vec(&summary["original"]["command"])
+            .unwrap()
+            .len()
+            <= 1024
+    );
+    let owner = project.native_session.clone().unwrap();
+    let root_before = super::setup_first_work::tree(&project.root);
+    let native_before = project.native_store_snapshot();
+    let recovered = exact_value(&project, &original);
+    assert_source(&recovered, goal, 5, source, CARD);
+    assert_eq!(recovered["eventSha256"], event);
+    assert_eq!(super::setup_first_work::tree(&project.root), root_before);
+    assert_eq!(project.native_store_snapshot(), native_before);
+
+    project.set_native_session("native-original-b");
+    let other_cover = printed(&setup(&project, &check, true)).remove(0);
+    let other = exact_value(&project, &other_cover);
+    assert_eq!(other["eventSha256"], event);
+    assert_ne!(other["original"]["expectedScopeSha256"], scope);
+    assert_eq!(project.status()["eventSha256"], event);
+    refuse_without_writes(
+        &project,
+        &original,
+        "requires the original native Goal journal",
+    );
+
+    // The same host selector can also lead to a different native store.
+    project.native_session = Some((owner.0.clone(), project._base.join("another-session-store")));
+    let displaced_cover = printed(&setup(&project, &check, true)).remove(0);
+    let displaced = exact_value(&project, &displaced_cover);
+    assert_eq!(displaced["eventSha256"], event);
+    assert_ne!(displaced["original"]["expectedScopeSha256"], scope);
+    refuse_without_writes(
+        &project,
+        &original,
+        "requires the original native Goal journal",
+    );
+
+    project.native_session = Some(owner);
+    assert_source(&exact_value(&project, &original), goal, 5, source, CARD);
+}

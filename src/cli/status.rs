@@ -73,17 +73,25 @@ fn goal_status_bounded(l: &config::Loaded, a: &Arguments) -> Result<(), String> 
             "themed",
             "view",
             "expected-sha256",
+            "expected-scope-sha256",
         ],
     )?;
     args::assert_positionals("goal status", a, 1)?;
     if a.options.get("view").is_some_and(|view| view != "event") {
         return Err("goal status --view accepts only event".into());
     }
+    let expected_scope = a.options.get("expected-scope-sha256").map(String::as_str);
+    if expected_scope.is_some() && !a.options.contains_key("expected-sha256") {
+        return Err("goal status --expected-scope-sha256 requires --expected-sha256".into());
+    }
     let scope = if a.flags.contains_key("project") {
         crate::session_goal::native::project_scope(l)
     } else {
         crate::session_goal::native::scope_readonly(l)?
     };
+    if let Some(expected) = expected_scope {
+        require_original_scope(&scope, expected)?;
+    }
     let record = crate::session_goal::read_for_recovery(&scope.root)
         .map_err(|error| format!("goal status observation unavailable: {error}"))?;
     if scope.is_session() && !scope.owner_matches {
@@ -180,6 +188,10 @@ fn goal_status_bounded(l: &config::Loaded, a: &Arguments) -> Result<(), String> 
             return Err("goal record changed during expansion".into());
         }
     }
+    if let Some(expected) = expected_scope {
+        let fresh = crate::session_goal::native::scope_readonly(l)?;
+        require_original_scope(&fresh, expected)?;
+    }
     finish_status_observation(&scope.root, record.as_ref(), &mut value, &mut presentation);
     if named || native_governed {
         value["presentation"] = json!({"terminal": presentation["terminal"]});
@@ -208,6 +220,20 @@ fn goal_status_bounded(l: &config::Loaded, a: &Arguments) -> Result<(), String> 
         ) {
             println!("{card}");
         }
+    }
+    Ok(())
+}
+
+fn require_original_scope(
+    scope: &crate::session_goal::native::Scope,
+    expected: &str,
+) -> Result<(), String> {
+    if crate::session_goal::requirements::original_native_scope_digest(scope)
+        .ok()
+        .as_deref()
+        != Some(expected)
+    {
+        return Err("goal expansion requires the original native Goal journal".into());
     }
     Ok(())
 }
