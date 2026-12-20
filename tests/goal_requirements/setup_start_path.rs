@@ -1160,7 +1160,9 @@ fn prepared_native_work_with_missing_companions_cannot_map_to_a_project_goal() {
 #[test]
 fn native_goal_routes_refuse_identical_events_from_other_journals() {
     let root_name = if cfg!(target_os = "linux") {
-        ("j".repeat(175) + "/").repeat(6) + "project"
+        // Escaping pushes the argv above its budget while the real path
+        // remains eligible for a native journey start.
+        ("\"".repeat(190) + "/").repeat(2) + "project"
     } else {
         "project".to_owned()
     };
@@ -1183,6 +1185,8 @@ fn native_goal_routes_refuse_identical_events_from_other_journals() {
     assert_eq!(option(&original, "--expected-scope-sha256"), Some(scope));
     assert_eq!(option(&original, "--config"), option(&cover, "--config"));
     if cfg!(target_os = "linux") {
+        assert!(option(&cover, "--config").unwrap().len() <= 512);
+        assert!(serde_json::to_vec(&original).unwrap().len() > 1024);
         assert_eq!(summary["original"]["sameConfigRequired"], true);
     }
     assert!(
