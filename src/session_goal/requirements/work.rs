@@ -45,9 +45,14 @@ impl Prepared {
         command: &str,
         journey_integration: bool,
     ) -> Result<String, String> {
-        let session = scope.session.as_ref().map(|session| {
-            json!({"host":session.host, "journal":session.key, "selector":session.selector_key})
-        });
+        let session = if let Some(session) = scope.session.as_ref() {
+            Some(json!({
+                "host":session.host, "journal":session.key, "selector":session.selector_key,
+                "locationSha256":original_native_scope_digest(scope)?,
+            }))
+        } else {
+            None
+        };
         Ok(hash::value(&json!({
             "kind":"exitbind.prepared-goal-begin.v1",
             "scope":self.scope.label(),
@@ -115,7 +120,7 @@ pub(crate) fn prepare_start(
     prepare_inner(request, false, native)
 }
 
-pub(super) fn native_scope_digest(scope: &super::super::native::Scope) -> Result<String, String> {
+fn native_scope_digest(scope: &super::super::native::Scope) -> Result<String, String> {
     scope.require_owner()?;
     let (Some(session), Some(owner)) = (&scope.session, &scope.owner) else {
         return Err("prepared named Work requires its original native Goal journal".into());
@@ -125,6 +130,26 @@ pub(super) fn native_scope_digest(scope: &super::super::native::Scope) -> Result
         "host":session.host,
         "journal":session.key,
         "owner":owner.identity_sha256,
+    })))
+}
+
+/// Bind a current route to both the native journal and its actual store.
+/// Durable named Work scope retains the journal identity for exact recovery.
+pub(crate) fn original_native_scope_digest(
+    scope: &super::super::native::Scope,
+) -> Result<String, String> {
+    let journal = native_scope_digest(scope)?;
+    let root = scope
+        .root
+        .canonicalize()
+        .map_err(|error| format!("Goal journal scope is unavailable: {error}"))?;
+    let root = root
+        .to_str()
+        .ok_or("Goal journal scope is not valid UTF-8")?;
+    Ok(hash::value(&json!({
+        "kind":"exitbind.goal-original-native-scope.v1",
+        "journal":journal,
+        "root":root,
     })))
 }
 

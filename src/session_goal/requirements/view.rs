@@ -34,26 +34,6 @@ pub(crate) fn bounded_goal_route(
     })
 }
 
-/// Bind original recovery to both the native journal and its actual store.
-/// A different store can contain the same event and the same owner identity.
-pub(crate) fn original_native_scope_digest(
-    scope: &super::super::native::Scope,
-) -> Result<String, String> {
-    let journal = work::native_scope_digest(scope)?;
-    let root = scope
-        .root
-        .canonicalize()
-        .map_err(|error| format!("Goal journal scope is unavailable: {error}"))?;
-    let root = root
-        .to_str()
-        .ok_or("Goal journal scope is not valid UTF-8")?;
-    Ok(hash::value(&json!({
-        "kind":"exitbind.goal-original-native-scope.v1",
-        "journal":journal,
-        "root":root,
-    })))
-}
-
 /// A prepared-action response; the sealed record and its source stay intact.
 pub(crate) fn cover_summary(
     loaded: &Loaded,
@@ -70,7 +50,7 @@ pub(crate) fn cover_summary(
         .ok_or("goal event identity unavailable")?;
     let mut original = Route::new(["goal", "status", "--json", "--expected-sha256", event]);
     let native = if scope.is_session() {
-        let binding = original_native_scope_digest(scope)?;
+        let binding = work::original_native_scope_digest(scope)?;
         original = original.words(["--expected-scope-sha256", binding.as_str()]);
         Some(binding)
     } else {

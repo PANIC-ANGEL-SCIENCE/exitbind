@@ -1158,7 +1158,7 @@ fn prepared_native_work_with_missing_companions_cannot_map_to_a_project_goal() {
 }
 
 #[test]
-fn native_original_read_refuses_identical_events_from_other_journals() {
+fn native_goal_routes_refuse_identical_events_from_other_journals() {
     let root_name = if cfg!(target_os = "linux") {
         ("j".repeat(175) + "/").repeat(6) + "project"
     } else {
@@ -1172,7 +1172,9 @@ fn native_original_read_refuses_identical_events_from_other_journals() {
         source,
     );
     let goal = "Ship the R9 parser, store and report";
-    let cover = printed(&setup(&project, &check, true)).remove(0);
+    let mut routes = printed(&setup(&project, &check, true));
+    let cover = routes.remove(0);
+    let prepare = routes.remove(0);
     let summary = exact_value(&project, &cover);
     let original = restored(&summary["original"], &cover);
     let event = summary["eventSha256"].as_str().unwrap();
@@ -1192,6 +1194,8 @@ fn native_original_read_refuses_identical_events_from_other_journals() {
     let owner = project.native_session.clone().unwrap();
     let root_before = super::setup_first_work::tree(&project.root);
     let native_before = project.native_store_snapshot();
+    let prepared = exact_value(&project, &prepare);
+    let begin = filled_begin(&prepared["beginRoute"], &prepare);
     let recovered = exact_value(&project, &original);
     assert_source(&recovered, goal, 5, source, CARD);
     assert_eq!(recovered["eventSha256"], event);
@@ -1209,6 +1213,7 @@ fn native_original_read_refuses_identical_events_from_other_journals() {
         &original,
         "requires the original native Goal journal",
     );
+    refuse_without_writes(&project, &begin, "Goal preparation changed");
 
     // The same host selector can also lead to a different native store.
     project.native_session = Some((owner.0.clone(), project._base.join("another-session-store")));
@@ -1221,7 +1226,21 @@ fn native_original_read_refuses_identical_events_from_other_journals() {
         &original,
         "requires the original native Goal journal",
     );
+    refuse_without_writes(&project, &begin, "Goal preparation changed");
 
     project.native_session = Some(owner);
     assert_source(&exact_value(&project, &original), goal, 5, source, CARD);
+    let started = exact_value(&project, &begin);
+    assert_eq!(
+        row(&project.status(), "S1")["support"][0]["mapping"]["work"],
+        started["work"]
+    );
+    assert_eq!(
+        project
+            .run_entries()
+            .iter()
+            .filter(|path| path.ends_with(".jsonl"))
+            .count(),
+        1
+    );
 }
