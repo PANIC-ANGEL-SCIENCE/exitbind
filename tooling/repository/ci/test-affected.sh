@@ -2,19 +2,24 @@
 # Run the Cargo test targets a change affects, each with its declared features,
 # and the binary's unit tests when src/ or the manifest changed.
 # Usage: test-affected.sh --base BASE [--list] [--skip-passed 'TARGET=FEATURES ...']
+#        test-affected.sh --base BASE --discover [--full]
 # Changed files are the diff against BASE plus untracked files; selection and
 # features come from tooling/repository/checks/test-target-map.json. The CI
 # caller may omit exact pairs it has already run successfully in this run.
 set -eu
 fail() { printf 'test-affected: %s\n' "$*" >&2; exit 1; }
-usage="usage: test-affected.sh --base BASE [--list] [--skip-passed 'TARGET=FEATURES ...']"
+usage="usage: test-affected.sh --base BASE [--list] [--skip-passed 'TARGET=FEATURES ...'] | --base BASE --discover [--full]"
 base=
 list_only=false
+discover=false
+full=false
 passed_targets=
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --base) test "$#" -ge 2 && test -n "$2" || fail "$usage"; base=$2; shift 2 ;;
     --list) list_only=true; shift ;;
+    --discover) discover=true; shift ;;
+    --full) full=true; shift ;;
     --skip-passed) test "$#" -ge 2 || fail "$usage"; passed_targets=$2; shift 2 ;;
     *) fail "$usage" ;;
   esac
@@ -22,6 +27,15 @@ done
 test -n "$base" || fail "$usage"
 root=$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd -P)
 cd "$root"
+if [ "$discover" = true ]; then
+  [ "$list_only" = false ] && [ -z "$passed_targets" ] || fail "$usage"
+  set -- --base "$base"
+  if [ "$full" = true ]; then
+    set -- "$@" --full
+  fi
+  exec python3 -B tooling/repository/checks/affected_rust_tests.py "$@"
+fi
+[ "$full" = false ] || fail "$usage"
 git rev-parse --verify -q "$base^{commit}" >/dev/null || fail "base is not a commit: $base"
 . "$root/tooling/repository/ci/verification-context.sh"
 cargo=${CARGO:-cargo}

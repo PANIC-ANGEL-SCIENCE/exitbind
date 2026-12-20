@@ -121,18 +121,52 @@ pub(crate) fn assign(
     work_id: &str,
     replace: bool,
 ) -> Result<Value, String> {
-    let contract = work::contract(loaded, work_id)?;
-    if !work::scope_matches_root(loaded, work_id, root)? {
+    assign_inner(root, loaded, goal_id, ids, work_id, replace, None)
+}
+
+/// Complete the named binding of a newly started Work only while the exact
+/// selected event remains current. A partial start remains inspectable.
+pub(crate) fn assign_prepared_start(
+    root: &Path,
+    loaded: &Loaded,
+    prepared: &work::Prepared,
+    work_id: &str,
+    expected_event: &str,
+) -> Result<Value, String> {
+    assign_inner(
+        root,
+        loaded,
+        &prepared.goal_id,
+        &prepared.requirements,
+        work_id,
+        false,
+        Some((prepared, expected_event)),
+    )
+}
+
+fn assign_inner(
+    root: &Path,
+    loaded: &Loaded,
+    goal_id: &str,
+    ids: &str,
+    work_id: &str,
+    replace: bool,
+    prepared_start: Option<(&work::Prepared, &str)>,
+) -> Result<Value, String> {
+    if prepared_start.is_none() && !work::scope_matches_root(loaded, work_id, root)? {
         return Err("Work's frozen named contract selects a different Goal journal".into());
     }
-    let ledger = crate::work::resolve(loaded, work_id)?;
-    let (_, events, _) = crate::run::ledger::load(loaded, &ledger)?;
-    let start = events.first().ok_or("Work has no start event")?["eventSha256"]
+    let (contract, start_record) = work::parse_contract(loaded, work_id)?;
+    let start = start_record["eventSha256"]
         .as_str()
         .ok_or("Work start identity is missing")?
         .to_owned();
     super::super::mutate(root, loaded, |previous| {
         let previous = previous.ok_or("no canonical goal is open")?;
+        if prepared_start.is_some_and(|(_, event)| previous["eventSha256"].as_str() != Some(event))
+        {
+            return Err("prepared Goal changed before named Work mapping".into());
+        }
         if super::super::owner_correction::uncredited_reference(loaded, previous, work_id)? {
             return Err("owner correction retained this Work without evidence credit".into());
         }
@@ -186,6 +220,9 @@ pub(crate) fn assign(
         }
         let mut record = next_record(previous, goal_id)?;
         record["continuation"] = after;
+        if let Some((prepared, _)) = prepared_start {
+            work::write_scope_companion(loaded, work_id, &start, prepared)?;
+        }
         Ok(super::super::sealed(record, Some(previous)))
     })
 }

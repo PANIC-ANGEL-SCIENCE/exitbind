@@ -13,10 +13,19 @@ mod temp_root;
 #[allow(unused_imports)]
 pub use temp_root::{temp, temp_in, TempRoot, KEPT};
 
-/// Select the Work event ledger from a fixture that creates exactly one Work.
+/// Select the exact Work event ledger from a fixture that creates one Work.
 #[allow(dead_code)]
-pub fn single_work_ledger(root: &Path) -> PathBuf {
-    let mut ledgers = std::fs::read_dir(root.join(".exitbind/runs"))
+pub fn single_work_ledger(root: &Path, work: &str) -> PathBuf {
+    let token = work.strip_prefix("smw_").expect("Work locator");
+    assert!(
+        token.len() == 64
+            && token
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)),
+        "invalid Work token: {token}"
+    );
+    let runs = root.join(".exitbind/runs");
+    let mut ledgers = std::fs::read_dir(&runs)
         .expect("read Work run directory")
         .map(|entry| entry.expect("read Work run entry").path())
         .filter(|path| {
@@ -26,8 +35,27 @@ pub fn single_work_ledger(root: &Path) -> PathBuf {
         });
     let ledger = ledgers.next().expect("the fixture wrote a Work ledger");
     assert!(ledgers.next().is_none(), "expected exactly one Work ledger");
-    assert!(ledger.is_file(), "Work ledger is not a file: {ledger:?}");
+    assert_eq!(ledger, runs.join(format!("work-{token}.jsonl")));
+    assert!(
+        ledger.symlink_metadata().unwrap().is_file(),
+        "Work ledger is not a regular file: {ledger:?}"
+    );
     ledger
+}
+
+/// Capture every path and its bytes in a flat fixture storage directory.
+#[allow(dead_code)]
+pub fn directory_file_snapshot(directory: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    std::fs::read_dir(directory)
+        .expect("read fixture directory")
+        .map(|entry| {
+            let entry = entry.expect("read fixture directory entry");
+            let path = entry.path();
+            assert!(entry.file_type().unwrap().is_file(), "{path:?}");
+            let bytes = std::fs::read(&path).expect("read fixture file");
+            (path, bytes)
+        })
+        .collect()
 }
 
 /// A host can explicitly report unavailable no-Git coverage. By default a

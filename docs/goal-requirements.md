@@ -242,6 +242,17 @@ acceptance and the next available action. States distinguish `unmapped`, `pendin
 are separate. A fresh CLI process can inspect this same saved state; it does not
 renew a grant or change a Work's review choice.
 
+`goal cover --view summary` reports the number of omitted requirement rows.
+Run its `original.command` to read the whole record at the expected event.
+Restore the executable and configuration value from the original invocation
+only when `sameExecutableRequired` or `sameConfigRequired` asks for it.
+When `sameConfigDiscoveryRequired` is true, use the original working directory
+and configuration discovery environment.
+The route explicitly selects a project Goal, including when the cover command
+selected that scope by default. A conversation Goal route binds its original
+owner and journal, including the journal's storage location. Expansion refuses
+a changed event or selection even if another journal has identical Goal bytes.
+
 The Goal's short text (`goalProgress.systemText`, also printed by Work
 commands, the `setup --apply` response as `goalText`, and the SessionStart
 hook) ends with two facts. For a native conversation Goal it states the
@@ -266,7 +277,14 @@ does not change prior coverage. Without `--artifact`, `goal prepare` and the nam
 directly or through one outside script it runs (`sh /abs/check.sh` whose
 text runs `./scripts/ci-local.sh`); zero or several candidates is an error
 that asks for `--artifact`. The emitted begin route carries the checker it
-found. A close route appears only when the same
+found and binds the current Goal event, owning context and named checker.
+Fill the indicated review choice and run the route in that context. A prepared
+project begin records named coverage in the project journal and leaves any
+ambient conversation Goal unchanged. A changed event, scope or checker requires
+a fresh preparation before starting Work. When setup prints a separate convenience
+`work begin --goal` command, that command uses ordinary begin behavior. To use the
+event-bound start, take the `beginRoute` returned by `goal prepare`.
+A close route appears only when the same
 journey, coverage, integration, evidence and category predicates used by
 `goal close` currently pass; otherwise status keeps repair or integration
 actions visible without claiming readiness.

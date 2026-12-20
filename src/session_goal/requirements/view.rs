@@ -10,11 +10,36 @@ fn route(loaded: &Loaded, route: Route) -> Value {
     crate::work::compact::continuation_route(&loaded.path, route)
 }
 
+/// Keep an exact configuration word whenever it fits. When the caller allowed
+/// discovery, a bounded route can keep using that discovery context. It must
+/// never ask the caller to restore an explicit argument it did not supply.
+pub(crate) fn bounded_goal_route(
+    loaded: &Loaded,
+    route: &Route,
+    explicit_config: bool,
+) -> Option<Value> {
+    let budget = crate::work::compact::CONTINUATION_ARGV_BYTES;
+    let configured = route.clone().config(&loaded.path).within_limit(budget);
+    if explicit_config
+        || configured
+            .as_ref()
+            .is_some_and(|route| !route.needs_config())
+    {
+        return configured.map(|route| route.command_json());
+    }
+    route.within_limit(budget).map(|route| {
+        let mut value = route.command_json();
+        value["sameConfigDiscoveryRequired"] = json!(true);
+        value
+    })
+}
+
 /// A prepared-action response; the sealed record and its source stay intact.
 pub(crate) fn cover_summary(
     loaded: &Loaded,
     record: &Value,
-    project: bool,
+    scope: &super::super::native::Scope,
+    explicit_config: bool,
 ) -> Result<Value, String> {
     let goal = Goal::read(record)?;
     if effective_identity(loaded, record, &goal)? != identity(loaded)? {
@@ -24,24 +49,36 @@ pub(crate) fn cover_summary(
         .as_str()
         .ok_or("goal event identity unavailable")?;
     let mut original = Route::new(["goal", "status", "--json", "--expected-sha256", event]);
-    if project {
+    let native = if scope.is_session() {
+        let binding = work::original_native_scope_digest(scope)?;
+        original = original.words(["--expected-scope-sha256", binding.as_str()]);
+        Some(binding)
+    } else {
         original = original.words(["--project"]);
-    }
-    let mut original = route(loaded, original);
+        None
+    };
+    let mut original = bounded_goal_route(loaded, &original, explicit_config)
+        .ok_or("the exact Goal recovery route exceeds the argument budget")?;
     original["readOnly"] = json!(true);
     original["expectedEventSha256"] = json!(event);
-    original["meaning"] = json!("complete current Goal record; a changed event is refused");
+    original["meaning"] = if let Some(binding) = native {
+        original["expectedScopeSha256"] = json!(binding);
+        json!("complete current Goal record; a changed event or native journal is refused")
+    } else {
+        json!("complete current Goal record; a changed event is refused")
+    };
     let mut summary = json!({"kind":"goal_coverage_summary", "goalId":record["goalId"],
         "eventSha256":event, "coverageConfirmed":goal.source.coverage_confirmed,
         "requirementCount":goal.requirements.len(),"omittedRequirements":goal.requirements.len(),
         "requirements":[], "original":original});
-    for item in &goal.requirements {
+    for (index, item) in goal.requirements.iter().enumerate() {
         summary["requirements"]
             .as_array_mut()
             .expect("requirements array")
             .push(json!({
             "id":item.id, "revision":item.revision,"text":item.text,
             "source":{"ref":item.source.reference,"sha256":item.source.sha256}}));
+        summary["omittedRequirements"] = json!(goal.requirements.len() - index - 1);
         if !crate::presentation::json_output::fits(
             &summary,
             crate::work::compact::MAX_RESPONSE_BYTES,
@@ -50,16 +87,10 @@ pub(crate) fn cover_summary(
                 .as_array_mut()
                 .expect("requirements array")
                 .pop();
+            summary["omittedRequirements"] = json!(goal.requirements.len() - index);
             break;
         }
     }
-    summary["omittedRequirements"] = json!(
-        goal.requirements.len()
-            - summary["requirements"]
-                .as_array()
-                .expect("requirements array")
-                .len()
-    );
     if !crate::presentation::json_output::fits(&summary, crate::work::compact::MAX_RESPONSE_BYTES)?
     {
         return Err("goal coverage summary exceeds the existing response budget".into());

@@ -25,10 +25,47 @@ impl ContractScope {
 
 pub(crate) struct Prepared {
     pub(crate) basis: String,
+    pub(crate) event_sha256: String,
     pub(crate) goal_id: String,
+    pub(crate) goal_text: String,
     pub(crate) requirements: String,
     pub(crate) scope: ContractScope,
     pub(crate) project_identity: String,
+    pub(crate) checker_sha256: String,
+    pub(crate) corrected_integration: bool,
+}
+
+impl Prepared {
+    /// Bind the read-only form to the exact Goal and the inputs that begin
+    /// will freeze. The review choice is still for the Lead to fill.
+    pub(crate) fn begin_binding(
+        &self,
+        loaded: &Loaded,
+        scope: &super::super::native::Scope,
+        command: &str,
+        journey_integration: bool,
+    ) -> Result<String, String> {
+        let session = if let Some(session) = scope.session.as_ref() {
+            Some(json!({
+                "host":session.host, "journal":session.key, "selector":session.selector_key,
+                "locationSha256":original_native_scope_digest(scope)?,
+            }))
+        } else {
+            None
+        };
+        Ok(hash::value(&json!({
+            "kind":"exitbind.prepared-goal-begin.v1",
+            "scope":self.scope.label(),
+            "session":session,
+            "owner":super::super::native::owner_for(loaded)?.identity_sha256,
+            "configuration":hash::text(&loaded.source),
+            "event":self.event_sha256,
+            "requirements":self.requirements,
+            "basis":self.basis,
+            "checkCommand":command,
+            "journeyIntegration":journey_integration,
+        })))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -69,7 +106,51 @@ pub(crate) fn checker_input(
 }
 
 pub(crate) fn prepare(request: PrepareRequest<'_>) -> Result<Prepared, String> {
-    prepare_inner(request, false)
+    prepare_inner(request, false, None)
+}
+
+pub(crate) fn prepare_start(
+    request: PrepareRequest<'_>,
+    scope: &super::super::native::Scope,
+) -> Result<Prepared, String> {
+    let native = scope
+        .is_session()
+        .then(|| native_scope_digest(scope))
+        .transpose()?;
+    prepare_inner(request, false, native)
+}
+
+fn native_scope_digest(scope: &super::super::native::Scope) -> Result<String, String> {
+    scope.require_owner()?;
+    let (Some(session), Some(owner)) = (&scope.session, &scope.owner) else {
+        return Err("prepared named Work requires its original native Goal journal".into());
+    };
+    Ok(hash::value(&json!({
+        "kind":"exitbind.prepared-native-named-scope.v1",
+        "host":session.host,
+        "journal":session.key,
+        "owner":owner.identity_sha256,
+    })))
+}
+
+/// Bind a current route to both the native journal and its actual store.
+/// Durable named Work scope retains the journal identity for exact recovery.
+pub(crate) fn original_native_scope_digest(
+    scope: &super::super::native::Scope,
+) -> Result<String, String> {
+    let journal = native_scope_digest(scope)?;
+    let root = scope
+        .root
+        .canonicalize()
+        .map_err(|error| format!("Goal journal scope is unavailable: {error}"))?;
+    let root = root
+        .to_str()
+        .ok_or("Goal journal scope is not valid UTF-8")?;
+    Ok(hash::value(&json!({
+        "kind":"exitbind.goal-original-native-scope.v1",
+        "journal":journal,
+        "root":root,
+    })))
 }
 
 /// Inspect the frozen contract for actual successor linkage recovery. Closed
@@ -77,10 +158,14 @@ pub(crate) fn prepare(request: PrepareRequest<'_>) -> Result<Prepared, String> {
 /// already-applied mapping replay after closure; ordinary assignment continues
 /// to use `prepare` and retains its open-Goal guard.
 pub(crate) fn prepare_successor_replay(request: PrepareRequest<'_>) -> Result<Prepared, String> {
-    prepare_inner(request, true)
+    prepare_inner(request, true, None)
 }
 
-fn prepare_inner(request: PrepareRequest<'_>, allow_closed: bool) -> Result<Prepared, String> {
+fn prepare_inner(
+    request: PrepareRequest<'_>,
+    allow_closed: bool,
+    prepared_native_scope: Option<String>,
+) -> Result<Prepared, String> {
     let PrepareRequest {
         root,
         loaded,
@@ -119,6 +204,7 @@ fn prepare_inner(request: PrepareRequest<'_>, allow_closed: bool) -> Result<Prep
         integration,
         requirements: vec![],
         checker_input,
+        prepared_native_scope,
     };
     let marker = format!(
         "{PREFIX}header:{}",
@@ -154,10 +240,22 @@ fn prepare_inner(request: PrepareRequest<'_>, allow_closed: bool) -> Result<Prep
     crate::kernel::basis::parse_basis(&value, "basis")?;
     Ok(Prepared {
         basis: serde_json::to_string(&value).map_err(|e| e.to_string())?,
+        event_sha256: record["eventSha256"]
+            .as_str()
+            .ok_or("canonical Goal event identity is missing")?
+            .to_owned(),
         goal_id: goal_id.into(),
+        goal_text: record["goal"]
+            .as_str()
+            .ok_or("canonical Goal text is missing")?
+            .to_owned(),
         requirements: ids.into(),
         scope,
         project_identity: contract.project_identity,
+        checker_sha256: contract.checker_input.sha256,
+        corrected_integration: integration
+            && scope == ContractScope::Session
+            && super::super::owner_correction::uncredited_binding(&record)?.is_some(),
     })
 }
 
@@ -258,7 +356,7 @@ fn valid_hash(value: &str) -> bool {
             .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
 }
 
-fn parse_contract(loaded: &Loaded, work_id: &str) -> Result<(Contract, Value), String> {
+pub(super) fn parse_contract(loaded: &Loaded, work_id: &str) -> Result<(Contract, Value), String> {
     let ledger = crate::work::resolve(loaded, work_id)?;
     let (_, events, _) = crate::run::ledger::load(loaded, &ledger)?;
     let start = events.first().ok_or("Work has no start event")?;
@@ -278,6 +376,13 @@ fn parse_contract(loaded: &Loaded, work_id: &str) -> Result<(Contract, Value), S
     }
     let mut contract: Contract =
         serde_json::from_str(marker).map_err(|_| "Work requirement contract is malformed")?;
+    if contract
+        .prepared_native_scope
+        .as_deref()
+        .is_some_and(|scope| !valid_hash(scope))
+    {
+        return Err("prepared native named Work scope is malformed".into());
+    }
     if !contract.requirements.is_empty() {
         return Err("Work requirement header must not duplicate entries".into());
     }
@@ -337,7 +442,25 @@ fn contract_scope_for_start_with_access(
     contract: &Contract,
     access: crate::session_goal::native::Access,
 ) -> Result<ContractScope, String> {
-    if let Some(scope) = scope_companion(loaded, work_id, start, contract)? {
+    let companion = scope_companion(loaded, work_id, start, contract)?;
+    if let Some(expected) = contract.prepared_native_scope.as_deref() {
+        let scope = super::super::native::scope_with_access(loaded, access)?;
+        if native_scope_digest(&scope)? != expected || companion == Some(ContractScope::Project) {
+            return Err("prepared named Work selects a different native Goal journal".into());
+        }
+        if companion.is_none() {
+            let linked = super::super::association::context_for_work_readonly(loaded, work_id);
+            if !matches!(
+                linked.context,
+                super::super::association::WorkContext::Owner(_)
+            ) || linked.owner_root.as_ref() != Some(&scope.root)
+            {
+                return Err("prepared native named Work needs exact work link-session recovery before mapping".into());
+            }
+        }
+        return Ok(ContractScope::Session);
+    }
+    if let Some(scope) = companion {
         return Ok(scope);
     }
     let context = if access == crate::session_goal::native::Access::RequireWritable {

@@ -304,7 +304,7 @@ fn checked_facade_hides_protocol_transport_and_preserves_core_binding() {
     assert_no_raw_protocol_fields(&done);
     assert_eq!(done["next"]["action"], "done");
 
-    let ledger_path = support::single_work_ledger(&fixture.root);
+    let ledger_path = support::single_work_ledger(&fixture.root, &work);
     let ledger = ledger_path
         .strip_prefix(&fixture.root)
         .unwrap()
@@ -452,17 +452,19 @@ fn stale_blocked_work_return_cannot_submit_a_fresh_attempt() {
     assert!(reworked["next"]["packet"].is_null());
 
     let artifact_dir = fixture.root.join(".exitbind/artifacts");
-    let artifacts_before = fs::read_dir(&artifact_dir).unwrap().count();
-    let ledger_path = support::single_work_ledger(&fixture.root);
-    let events_before = fs::read(&ledger_path).unwrap();
+    let runs = fixture.root.join(".exitbind/runs");
+    let artifacts_before = support::directory_file_snapshot(&artifact_dir);
+    let runs_before = support::directory_file_snapshot(&runs);
+    let ledger_path = support::single_work_ledger(&fixture.root, &work);
+    assert!(runs_before.contains_key(&ledger_path));
 
     let stale = Fixture::release_return(second, second_stdin);
     assert!(!stale.status.success(), "{stale:?}");
     let error = String::from_utf8_lossy(&stale.stderr);
     assert!(error.contains("assignment changed while work result was being read"));
-    assert_eq!(fs::read(&ledger_path).unwrap(), events_before);
+    assert_eq!(support::directory_file_snapshot(&runs), runs_before);
     assert_eq!(
-        fs::read_dir(&artifact_dir).unwrap().count(),
+        support::directory_file_snapshot(&artifact_dir),
         artifacts_before
     );
 
@@ -486,9 +488,9 @@ fn stale_blocked_work_return_cannot_submit_a_fresh_attempt() {
     );
     assert_eq!(complete["next"]["current"]["phase"]["attempt"], 2);
     assert_eq!(complete["next"]["packet"]["attempt"], 2);
-    assert_eq!(fs::read(&ledger_path).unwrap(), events_before);
+    assert_eq!(support::directory_file_snapshot(&runs), runs_before);
     assert_eq!(
-        fs::read_dir(&artifact_dir).unwrap().count(),
+        support::directory_file_snapshot(&artifact_dir),
         artifacts_before
     );
     let events = fs::read_to_string(ledger_path)
@@ -607,7 +609,7 @@ fn matched_workflows_measure_protocol_transport_without_product_overclaim() {
     assert_no_raw_protocol_fields(&facade_done);
     assert_eq!(facade_done["next"]["action"], "done");
 
-    let facade_ledger = support::single_work_ledger(&facade.root);
+    let facade_ledger = support::single_work_ledger(&facade.root, &work);
     assert_eq!(
         event_trace(&low_level.root.join(ledger)),
         event_trace(&facade_ledger)

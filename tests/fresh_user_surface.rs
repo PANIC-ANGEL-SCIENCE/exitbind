@@ -231,7 +231,7 @@ fn a_historical_project_stays_readable_under_its_own_identity() {
     // Reading the old world does not seed the new one with its identity.
     let mut fresh = Fresh::new("legacy-isolation");
     fresh.run(&["init", "--mode", "portable", "--root", "."]);
-    fresh.run(&[
+    let begun = fresh.run(&[
         "work",
         "begin",
         "change",
@@ -242,7 +242,9 @@ fn a_historical_project_stays_readable_under_its_own_identity() {
     ]);
     assert!(!fresh.project.join("soulmate.json").exists());
     assert!(!fresh.project.join(".soulmate").exists());
-    let ledger = fs::read_to_string(support::single_work_ledger(&fresh.project)).unwrap();
+    let reply: Value = serde_json::from_str(&begun[begun.find('{').unwrap()..]).unwrap();
+    let work = reply["work"].as_str().unwrap();
+    let ledger = fs::read_to_string(support::single_work_ledger(&fresh.project, work)).unwrap();
     assert!(!ledger.is_empty(), "no new ledger was written");
     for line in ledger.lines() {
         let event: Value = serde_json::from_str(line).unwrap();
