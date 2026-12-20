@@ -1682,11 +1682,17 @@ fn public_route_defaults_require_both_flags_to_be_explicitly_false() {
 
 #[test]
 fn reviewer_with_no_complete_compact_recovery_reports_a_block() {
-    fn deep_path(mut path: PathBuf, length: usize) -> PathBuf {
-        while path.to_str().unwrap().len() < length {
-            let remaining = length - path.to_str().unwrap().len() - 1;
-            assert!(remaining > 0, "fixture root is too long");
-            path.push("x".repeat(remaining.min(220)));
+    const MAC_PATH_LIMIT: usize = 1024;
+    const STATE_PATH_HEADROOM: usize = 256;
+    // Control characters cost one filesystem byte and six JSON bytes, so the
+    // serialized recovery route can exceed its budget while every real path
+    // stays below the macOS PATH_MAX of 1024 bytes.
+    fn padded_path(mut path: PathBuf, json_length: usize) -> PathBuf {
+        while serde_json::to_vec(path.to_str().unwrap()).unwrap().len() < json_length {
+            let missing = json_length - serde_json::to_vec(path.to_str().unwrap()).unwrap().len();
+            // Each control character adds six JSON bytes; size the component
+            // to the remaining need so the path does not overshoot.
+            path.push("\u{0001}".repeat(((missing + 5) / 6).min(150)));
             fs::create_dir(&path).unwrap();
         }
         path
@@ -1697,8 +1703,10 @@ fn reviewer_with_no_complete_compact_recovery_reports_a_block() {
     let executable_parent = cleanup.join("binary");
     fs::create_dir(&root_parent).unwrap();
     fs::create_dir(&executable_parent).unwrap();
-    let root = deep_path(root_parent, 3670);
-    let executable = deep_path(executable_parent, 4064).join("exitbind");
+    let root = padded_path(root_parent, 3670);
+    assert!(root.as_os_str().len() + STATE_PATH_HEADROOM < MAC_PATH_LIMIT);
+    let executable = padded_path(executable_parent, 4064).join("exitbind");
+    assert!(executable.as_os_str().len() < MAC_PATH_LIMIT);
     support::place_executable(
         std::path::Path::new(env!("CARGO_BIN_EXE_exitbind")),
         &executable,
