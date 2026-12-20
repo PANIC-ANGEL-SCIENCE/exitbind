@@ -2440,6 +2440,7 @@ pub(super) fn work_command(l: &config::Loaded, a: &Arguments) -> Result<(), Stri
                 &[
                     "config",
                     "goal",
+                    "goal-preparation",
                     "check-command",
                     "pre-return-command",
                     "pre-return-timeout-ms",
@@ -2469,6 +2470,20 @@ pub(super) fn work_command(l: &config::Loaded, a: &Arguments) -> Result<(), Stri
             };
             let standalone = a.flags.contains_key("standalone");
             let journey_integration = a.flags.contains_key("journey-integration");
+            let goal_preparation = a.options.get("goal-preparation");
+            let workflow = positional(a, 1, "work begin requires WORKFLOW")?;
+            let review_policy = a.options.get("review-policy").map(String::as_str);
+            if goal_preparation.is_some() {
+                args::assert_options(
+                    "work begin --goal-preparation",
+                    a,
+                    &[
+                        "config", "goal-preparation", "goal-id", "requirement", "artifact",
+                        "check-command", "scope", "basis", "review-policy", "project-goal",
+                        "journey-integration", "json", "detail",
+                    ],
+                )?;
+            }
             let named_requested = ["goal-id","requirement","scope"]
                 .iter()
                 .any(|key| a.options.contains_key(*key))
@@ -2480,9 +2495,23 @@ pub(super) fn work_command(l: &config::Loaded, a: &Arguments) -> Result<(), Stri
             if project_goal && !named_requested {
                 return Err("--project-goal requires a named goal requirement contract".into());
             }
+            if goal_preparation.is_some()
+                && (!named_requested
+                    || !a.options.contains_key("artifact")
+                    || workflow != "change"
+                    || !matches!(review_policy, Some("required" | "omitted")))
+            {
+                return Err("a prepared Work requires the exact named Goal begin route, its checker and the selected review policy".into());
+            }
             let named_scope = if named_requested {
                 let scope = if project_goal {
                     crate::session_goal::native::project_scope(l)
+                } else if goal_preparation.is_some() {
+                    let scope = crate::session_goal::native::scope_readonly(l)?;
+                    if !scope.is_session() {
+                        return Err("the prepared Goal begin route requires its original native conversation or explicit project scope".into());
+                    }
+                    scope
                 } else {
                     crate::session_goal::native::scope(l, false)?
                 };
@@ -2514,25 +2543,40 @@ pub(super) fn work_command(l: &config::Loaded, a: &Arguments) -> Result<(), Stri
                     },
                 )?)
             } else {None};
+            let check_command = option(a, "check-command", "work begin requires --check-command COMMAND")?;
+            let prepared_start = if let Some(binding) = goal_preparation {
+                let prepared = named.as_ref().expect("validated named preparation");
+                let scope = named_scope.as_ref().expect("validated named scope");
+                if *binding != prepared.begin_binding(l, scope, check_command, journey_integration)? {
+                    return Err("Goal preparation changed or selects a different context; run goal prepare again before starting Work".into());
+                }
+                if prepared.corrected_integration && review_policy != Some("required") {
+                    return Err("this prepared Goal integration requires independent review".into());
+                }
+                Some(crate::work::PreparedGoalStart { prepared, scope, binding })
+            } else {
+                None
+            };
+            let goal = if let Some(request) = prepared_start {
+                request.prepared.goal_text.as_str()
+            } else {
+                option(a, "goal", "work begin requires --goal GOAL")?
+            };
             let journey = if journey_integration {
                 Some(crate::session_goal::journey::prepare(
                     l,
                     named.as_ref().map(|prepared| prepared.basis.as_str())
                         .or_else(|| a.options.get("basis").map(String::as_str)),
                     option(a, "artifact", "--journey-integration requires --artifact PROJECT_CHECKER")?,
-                    option(a, "check-command", "work begin requires --check-command COMMAND")?,
+                    check_command,
                 )?)
             } else {None};
             let mut response = crate::work::begin_with_pre_return(
                 l,
                 crate::work::BeginOptions {
-                    workflow: positional(a, 1, "work begin requires WORKFLOW")?,
-                    goal: option(a, "goal", "work begin requires --goal GOAL")?,
-                    check_command: option(
-                        a,
-                        "check-command",
-                        "work begin requires --check-command COMMAND",
-                    )?,
+                    workflow,
+                    goal,
+                    check_command,
                     boundary: a.options.get("boundary").map(String::as_str),
                     harness_receipt: a.options.get("harness-receipt").map(String::as_str),
                     proof_origin: a.options.get("proof-origin").map(String::as_str),
@@ -2556,14 +2600,15 @@ pub(super) fn work_command(l: &config::Loaded, a: &Arguments) -> Result<(), Stri
                                 .or_else(|| a.options.get("basis").map(String::as_str)),
                         ),
                     },
-                    review_policy: a.options.get("review-policy").map(String::as_str),
+                    review_policy,
                     auto_goal_context: !standalone,
                 },
                 a.options.get("pre-return-command").map(String::as_str),
                 a.options.get("pre-return-timeout-ms").map(String::as_str),
                 a.options.get("pre-return-capture-bytes").map(String::as_str),
+                prepared_start,
             )?;
-            if let Some(prepared)=&named {
+            if let Some(prepared)=named.as_ref().filter(|_| prepared_start.is_none()) {
                 let work=response["work"].as_str().ok_or("recorded Work identity is missing")?.to_owned();
                 let root = &named_scope.as_ref().expect("named scope").root;
                 let ledger = crate::work::resolve(l, &work)?;

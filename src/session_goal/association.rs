@@ -20,6 +20,12 @@ pub(crate) struct Candidate {
     owner_identity_sha256: String,
 }
 
+impl Candidate {
+    pub(crate) fn observes_event(&self, expected: &str) -> bool {
+        self.event_sha256 == expected
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum WorkContext {
     NotRequested,
@@ -47,7 +53,7 @@ mod successor;
 #[path = "association/tests.rs"]
 mod tests;
 
-pub(crate) use admission::{admit, link_session, prepare};
+pub(crate) use admission::{admit, link_prepared_session, link_session, prepare};
 pub(super) use companion::validate_companion;
 pub(crate) use companion::{
     read_private_companion, write_no_admission, write_private_companion, PrivateCompanionWrite,

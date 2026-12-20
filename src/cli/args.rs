@@ -42,6 +42,7 @@ const VALUE_OPTIONS: &[&str] = &[
     "exit-code",
     "forbid-term",
     "goal",
+    "goal-preparation",
     "harness-receipt",
     "harness-manifest",
     "history-index",

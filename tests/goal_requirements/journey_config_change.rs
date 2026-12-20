@@ -228,9 +228,21 @@ fn a_hand_edit_omits_with_one_route_and_the_owners_bytes_admit() {
         assert!(reason.contains(expected), "{expected}: {reason}");
     }
     assert!(!has_flag(&prepared), "{prepared}");
-    // work begin --journey-integration refuses with the same typed route.
+    // A manual work begin --journey-integration refuses with the same typed
+    // recovery route. The prepared begin binds the omitted integration choice.
     let runs = p.run_entries();
     let mut argv = begin_argv(&prepared);
+    let binding = argv
+        .iter()
+        .position(|word| word == "--goal-preparation")
+        .unwrap();
+    argv.splice(
+        binding..=binding + 1,
+        [
+            "--goal".to_owned(),
+            p.status()["goal"].as_str().unwrap().to_owned(),
+        ],
+    );
     argv.extend(["--journey-integration".to_owned(), "--json".to_owned()]);
     let refused = p.call_exact_argv(&argv);
     assert!(!refused.status.success(), "{refused:?}");

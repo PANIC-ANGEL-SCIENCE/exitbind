@@ -3,6 +3,7 @@
 //! Governed Work creation and named-goal coverage binding.
 
 use super::*;
+use crate::session_goal::{native::Scope, requirements::Prepared};
 
 pub(crate) struct BeginOptions<'a> {
     pub(crate) workflow: &'a str,
@@ -26,9 +27,16 @@ pub(crate) enum BasisOrigin<'a> {
     PreparedJourney(crate::session_goal::journey::Prepared),
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct PreparedGoalStart<'a> {
+    pub(crate) prepared: &'a Prepared,
+    pub(crate) scope: &'a Scope,
+    pub(crate) binding: &'a str,
+}
+
 #[cfg(test)]
 pub(crate) fn begin(loaded: &Loaded, options: BeginOptions<'_>) -> Result<Value, String> {
-    begin_with_pre_return(loaded, options, None, None, None)
+    begin_with_pre_return(loaded, options, None, None, None, None)
 }
 
 pub(crate) fn begin_with_pre_return(
@@ -37,6 +45,7 @@ pub(crate) fn begin_with_pre_return(
     pre_return_command: Option<&str>,
     pre_return_timeout_ms: Option<&str>,
     pre_return_capture_bytes: Option<&str>,
+    prepared_goal: Option<PreparedGoalStart<'_>>,
 ) -> Result<Value, String> {
     let basis = match &options.basis {
         BasisOrigin::Caller(basis) => {
@@ -85,16 +94,30 @@ pub(crate) fn begin_with_pre_return(
     {
         return Err("governed activation is unavailable".into());
     }
-    let goal_scope = if options.auto_goal_context {
+    let ordinary_scope = if prepared_goal.is_none() && options.auto_goal_context {
         crate::session_goal::native::optional_work_scope(loaded)
     } else {
         None
     };
+    let goal_scope = prepared_goal
+        .and_then(|request| request.scope.is_session().then_some(request.scope))
+        .or(ordinary_scope.as_ref());
     let goal_candidate = goal_scope
-        .as_ref()
         .map(crate::session_goal::association::prepare)
         .transpose()?
         .flatten();
+    if let Some(PreparedGoalStart {
+        prepared, scope, ..
+    }) = prepared_goal
+    {
+        if scope.is_session()
+            && !goal_candidate
+                .as_ref()
+                .is_some_and(|candidate| candidate.observes_event(&prepared.event_sha256))
+        {
+            return Err("prepared Goal changed before Work admission; no Work was started".into());
+        }
+    }
     // A missing candidate alone can also mean an unresolved selector or an
     // existing legacy Goal. Only a plain start with an observed empty scope
     // may record that this invocation created no native admission.
@@ -102,18 +125,28 @@ pub(crate) fn begin_with_pre_return(
         && goal_candidate.is_none()
         && (!options.auto_goal_context || goal_scope.is_some())
         && crate::session_goal::native::plain_work_start_without_goal(loaded).unwrap_or(false);
-    let token = hash::text(&format!(
-        "{}\n{}\n{}\n{}\n{}\n{}",
-        options.workflow,
-        options.goal,
-        options.check_command,
-        loaded.source,
-        std::process::id(),
-        timestamp_nanos()
-    ));
+    let prepared_project = prepared_goal.filter(|request| !request.scope.is_session());
+    let token = if let Some(request) = prepared_project {
+        // Use one ledger for the exact preparation, including when a response
+        // or later mapping is interrupted.
+        hash::text(&format!(
+            "exitbind.prepared-project-work.v1\n{}",
+            request.binding
+        ))
+    } else {
+        hash::text(&format!(
+            "{}\n{}\n{}\n{}\n{}\n{}",
+            options.workflow,
+            options.goal,
+            options.check_command,
+            loaded.source,
+            std::process::id(),
+            timestamp_nanos()
+        ))
+    };
     let ledger = format!("{}/work-{token}.jsonl", runs_dir());
     let work = format!("{WORK_PREFIX}{token}");
-    if let Some(candidate) = goal_candidate.as_ref() {
+    let admitted = if let Some(candidate) = goal_candidate.as_ref() {
         let intent = run::start_intent_sha256_with_pre_return(
             loaded,
             options.workflow,
@@ -134,33 +167,60 @@ pub(crate) fn begin_with_pre_return(
         let scope = goal_scope
             .as_ref()
             .ok_or("native session Goal scope disappeared before Work admission")?;
-        crate::session_goal::association::admit(
+        Some(crate::session_goal::association::admit(
             &scope.root,
             loaded,
             candidate,
             &work,
             &intent,
             options.goal,
-        )?;
-    }
-    if let Err(error) = run::start_with_policy_and_pre_return(
-        loaded,
-        options.workflow,
-        options.goal,
-        &ledger,
-        options.boundary,
-        options.harness_receipt,
-        Some(options.check_command),
-        options.proof_origin,
-        options.preserve_requirement,
-        options.preservation_check_command,
-        options.preservation_proof_origin,
-        basis,
-        options.review_policy,
-        pre_return_command,
-        pre_return_timeout_ms,
-        pre_return_capture_bytes,
-    ) {
+        )?)
+    } else {
+        None
+    };
+    let start = || {
+        run::start_with_policy_and_pre_return(
+            loaded,
+            options.workflow,
+            options.goal,
+            &ledger,
+            options.boundary,
+            options.harness_receipt,
+            Some(options.check_command),
+            options.proof_origin,
+            options.preserve_requirement,
+            options.preservation_check_command,
+            options.preservation_proof_origin,
+            basis,
+            options.review_policy,
+            pre_return_command,
+            pre_return_timeout_ms,
+            pre_return_capture_bytes,
+        )
+    };
+    // Native admission already compares and reserves its exact event under
+    // the journal lock. The standalone project journal has no admission, so
+    // hold its lock through the immutable Work start.
+    let started = if let Some(PreparedGoalStart {
+        prepared, scope, ..
+    }) = prepared_project
+    {
+        crate::session_goal::with_history(&scope.root, |history| {
+            if history
+                .last()
+                .and_then(|record| record["eventSha256"].as_str())
+                != Some(prepared.event_sha256.as_str())
+            {
+                return Err(
+                    "prepared project Goal changed before Work start; no Work was started".into(),
+                );
+            }
+            start()
+        })
+    } else {
+        start()
+    };
+    if let Err(error) = started {
         if goal_candidate.is_some() {
             let link = crate::emitted::command_line(
                 &["work", "link-session", &work, "--json"],
@@ -170,10 +230,31 @@ pub(crate) fn begin_with_pre_return(
                 "native journey admission remains unresolved for Work {work}; Work start may or may not exist: {error}. Inspect the native Goal status; if an exact Work start exists, recover only with `{link}`. Do not repeat work begin"
             ));
         }
+        if prepared_project.is_some() && crate::work::resolve(loaded, &work).is_ok() {
+            let detail = crate::emitted::command_line(
+                &["work", "detail", &work, "--json"],
+                Some(&loaded.path),
+            );
+            return Err(format!(
+                "prepared project Work {work} already has a ledger: {error}; inspect with `{detail}` and verify its mapping before taking another action; do not repeat work begin"
+            ));
+        }
         return Err(error);
     }
-    if goal_candidate.is_some() {
-        if let Err(error) = crate::session_goal::association::link_session(loaded, &work) {
+    let linked = if let Some(admitted) = admitted.as_ref() {
+        let link = if let Some(request) = prepared_goal {
+            crate::session_goal::association::link_prepared_session(
+                loaded,
+                request.scope,
+                &work,
+                admitted["eventSha256"]
+                    .as_str()
+                    .expect("admitted Goal event is sealed"),
+            )
+        } else {
+            crate::session_goal::association::link_session(loaded, &work)
+        };
+        Some(link.map_err(|error| {
             let detail = crate::emitted::command_line(
                 &["work", "detail", &work, "--json"],
                 Some(&loaded.path),
@@ -182,22 +263,51 @@ pub(crate) fn begin_with_pre_return(
                 &["work", "link-session", &work, "--json"],
                 Some(&loaded.path),
             );
-            return Err(format!(
+            format!(
                 "Work {work} was started, but its native journey admission remains unresolved: {error}; inspect with `{detail}` and recover only with `{link}`; do not repeat work begin"
-            ));
+            )
+        })?)
+    } else {
+        if no_admission_observed
+            && crate::session_goal::native::plain_work_start_without_goal(loaded).unwrap_or(false)
+        {
+            if let Err(error) = crate::session_goal::association::write_no_admission(loaded, &work)
+            {
+                let detail = crate::emitted::command_line(
+                    &["work", "detail", &work, "--json"],
+                    Some(&loaded.path),
+                );
+                return Err(format!(
+                    "Work {work} was started, but its no-admission evidence could not be saved: {error}; inspect with `{detail}`; do not repeat work begin"
+                ));
+            }
         }
-    } else if no_admission_observed
-        && crate::session_goal::native::plain_work_start_without_goal(loaded).unwrap_or(false)
-    {
-        if let Err(error) = crate::session_goal::association::write_no_admission(loaded, &work) {
+        None
+    };
+    if let Some(request) = prepared_goal {
+        let event = linked
+            .as_ref()
+            .map_or(request.prepared.event_sha256.as_str(), |record| {
+                record["eventSha256"]
+                    .as_str()
+                    .expect("linked Goal event is sealed")
+            });
+        crate::session_goal::requirements::assign_prepared_start(
+            &request.scope.root,
+            loaded,
+            request.prepared,
+            &work,
+            event,
+        )
+        .map_err(|error| {
             let detail = crate::emitted::command_line(
                 &["work", "detail", &work, "--json"],
                 Some(&loaded.path),
             );
-            return Err(format!(
-                "Work {work} was started, but its no-admission evidence could not be saved: {error}; inspect with `{detail}`; do not repeat work begin"
-            ));
-        }
+            format!(
+                "Work {work} was started, but its prepared Goal mapping was not recorded: {error}; inspect with `{detail}` and review the current Goal before another action; do not repeat work begin"
+            )
+        })?;
     }
     let next = next_for(loaded, &work, &ledger)?;
     // Preserve the committed Work even if navigation fails.

@@ -10,11 +10,36 @@ fn route(loaded: &Loaded, route: Route) -> Value {
     crate::work::compact::continuation_route(&loaded.path, route)
 }
 
+/// Keep an exact configuration word whenever it fits. When the caller allowed
+/// discovery, a bounded route can keep using that discovery context. It must
+/// never ask the caller to restore an explicit argument it did not supply.
+pub(crate) fn bounded_goal_route(
+    loaded: &Loaded,
+    route: &Route,
+    explicit_config: bool,
+) -> Option<Value> {
+    let budget = crate::work::compact::CONTINUATION_ARGV_BYTES;
+    let configured = route.clone().config(&loaded.path).within_limit(budget);
+    if explicit_config
+        || configured
+            .as_ref()
+            .is_some_and(|route| !route.needs_config())
+    {
+        return configured.map(|route| route.command_json());
+    }
+    route.within_limit(budget).map(|route| {
+        let mut value = route.command_json();
+        value["sameConfigDiscoveryRequired"] = json!(true);
+        value
+    })
+}
+
 /// A prepared-action response; the sealed record and its source stay intact.
 pub(crate) fn cover_summary(
     loaded: &Loaded,
     record: &Value,
     project: bool,
+    explicit_config: bool,
 ) -> Result<Value, String> {
     let goal = Goal::read(record)?;
     if effective_identity(loaded, record, &goal)? != identity(loaded)? {
@@ -27,11 +52,8 @@ pub(crate) fn cover_summary(
     if project {
         original = original.words(["--project"]);
     }
-    let mut original = original
-        .config(&loaded.path)
-        .within_limit(crate::work::compact::CONTINUATION_ARGV_BYTES)
-        .ok_or("the exact Goal recovery route exceeds the argument budget")?
-        .command_json();
+    let mut original = bounded_goal_route(loaded, &original, explicit_config)
+        .ok_or("the exact Goal recovery route exceeds the argument budget")?;
     original["readOnly"] = json!(true);
     original["expectedEventSha256"] = json!(event);
     original["meaning"] = json!("complete current Goal record; a changed event is refused");

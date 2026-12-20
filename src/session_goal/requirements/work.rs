@@ -25,10 +25,42 @@ impl ContractScope {
 
 pub(crate) struct Prepared {
     pub(crate) basis: String,
+    pub(crate) event_sha256: String,
     pub(crate) goal_id: String,
+    pub(crate) goal_text: String,
     pub(crate) requirements: String,
     pub(crate) scope: ContractScope,
     pub(crate) project_identity: String,
+    pub(crate) checker_sha256: String,
+    pub(crate) corrected_integration: bool,
+}
+
+impl Prepared {
+    /// Bind the read-only form to the exact Goal and the inputs that begin
+    /// will freeze. The review choice is still for the Lead to fill.
+    pub(crate) fn begin_binding(
+        &self,
+        loaded: &Loaded,
+        scope: &super::super::native::Scope,
+        command: &str,
+        journey_integration: bool,
+    ) -> Result<String, String> {
+        let session = scope.session.as_ref().map(|session| {
+            json!({"host":session.host, "journal":session.key, "selector":session.selector_key})
+        });
+        Ok(hash::value(&json!({
+            "kind":"exitbind.prepared-goal-begin.v1",
+            "scope":self.scope.label(),
+            "session":session,
+            "owner":super::super::native::owner_for(loaded)?.identity_sha256,
+            "configuration":hash::text(&loaded.source),
+            "event":self.event_sha256,
+            "requirements":self.requirements,
+            "basis":self.basis,
+            "checkCommand":command,
+            "journeyIntegration":journey_integration,
+        })))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -154,10 +186,22 @@ fn prepare_inner(request: PrepareRequest<'_>, allow_closed: bool) -> Result<Prep
     crate::kernel::basis::parse_basis(&value, "basis")?;
     Ok(Prepared {
         basis: serde_json::to_string(&value).map_err(|e| e.to_string())?,
+        event_sha256: record["eventSha256"]
+            .as_str()
+            .ok_or("canonical Goal event identity is missing")?
+            .to_owned(),
         goal_id: goal_id.into(),
+        goal_text: record["goal"]
+            .as_str()
+            .ok_or("canonical Goal text is missing")?
+            .to_owned(),
         requirements: ids.into(),
         scope,
         project_identity: contract.project_identity,
+        checker_sha256: contract.checker_input.sha256,
+        corrected_integration: integration
+            && scope == ContractScope::Session
+            && super::super::owner_correction::uncredited_binding(&record)?.is_some(),
     })
 }
 
@@ -258,7 +302,7 @@ fn valid_hash(value: &str) -> bool {
             .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
 }
 
-fn parse_contract(loaded: &Loaded, work_id: &str) -> Result<(Contract, Value), String> {
+pub(super) fn parse_contract(loaded: &Loaded, work_id: &str) -> Result<(Contract, Value), String> {
     let ledger = crate::work::resolve(loaded, work_id)?;
     let (_, events, _) = crate::run::ledger::load(loaded, &ledger)?;
     let start = events.first().ok_or("Work has no start event")?;

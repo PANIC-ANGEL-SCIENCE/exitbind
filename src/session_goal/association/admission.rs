@@ -214,15 +214,7 @@ fn verify_or_write_companion(
 /// Work start. The route never starts, checks, accepts, or mutates the Work.
 pub(crate) fn link_session(loaded: &crate::config::Loaded, work: &str) -> Result<Value, String> {
     let scope = super::super::native::scope(loaded, false)?;
-    let session = scope
-        .session
-        .clone()
-        .ok_or("work link-session requires the current native host session identity")?;
-    let owner = scope
-        .owner
-        .clone()
-        .ok_or("work link-session requires an already incorporated native session Goal")?;
-    let record = link_admitted(&scope.root, loaded, &session, &owner, work)?;
+    let record = link_selected(loaded, &scope, work, None)?;
     Ok(json!({
         "kind":"native_session_goal_link",
         "state":"linked",
@@ -235,12 +227,41 @@ pub(crate) fn link_session(loaded: &crate::config::Loaded, work: &str) -> Result
     }))
 }
 
+/// Automatic linkage of a prepared start must follow its exact admission.
+/// Explicit recovery retains the existing admitted-Work recovery contract.
+pub(crate) fn link_prepared_session(
+    loaded: &crate::config::Loaded,
+    scope: &super::super::native::Scope,
+    work: &str,
+    expected_event: &str,
+) -> Result<Value, String> {
+    link_selected(loaded, scope, work, Some(expected_event))
+}
+
+fn link_selected(
+    loaded: &crate::config::Loaded,
+    scope: &super::super::native::Scope,
+    work: &str,
+    expected_event: Option<&str>,
+) -> Result<Value, String> {
+    let session = scope
+        .session
+        .as_ref()
+        .ok_or("work link-session requires the current native host session identity")?;
+    let owner = scope
+        .owner
+        .as_ref()
+        .ok_or("work link-session requires an already incorporated native session Goal")?;
+    link_admitted(&scope.root, loaded, session, owner, work, expected_event)
+}
+
 fn link_admitted(
     root: &Path,
     loaded: &crate::config::Loaded,
     session: &super::super::native::Session,
     owner: &super::super::native::Owner,
     work: &str,
+    expected_event: Option<&str>,
 ) -> Result<Value, String> {
     if !valid_work(work) {
         return Err("work link-session requires a valid Work handle".into());
@@ -255,6 +276,9 @@ fn link_admitted(
     let selection = super::super::recovery::retirement_binding(observed.as_ref())?;
     let operation = |previous: Option<&Value>| -> Result<Value, String> {
         let previous = previous.ok_or("native session Goal journal is unavailable")?;
+        if expected_event.is_some_and(|event| previous["eventSha256"].as_str() != Some(event)) {
+            return Err("prepared Goal changed after admission; inspect the exact Work and pending admission".into());
+        }
         if integration && super::super::recovery::retirement_binding(Some(previous))? != selection {
             return Err(
                 "retirement selection changed before Work linkage; inspect the pending admission"

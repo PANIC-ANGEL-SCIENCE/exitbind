@@ -246,6 +246,16 @@ impl Route {
         self
     }
 
+    /// Add a value option whose name includes its leading dashes. Attach a
+    /// value that starts with dashes so the CLI treats it as option data.
+    pub(crate) fn option_value(self, name: &str, value: &str) -> Self {
+        if value.starts_with("--") {
+            self.words([format!("{name}={value}")])
+        } else {
+            self.words([name, value])
+        }
+    }
+
     /// End the route with `--config` and this configuration path.
     pub(crate) fn config(mut self, config: &Path) -> Self {
         self.config = Some(Config {

@@ -227,11 +227,7 @@ pub(super) fn command(l: &config::Loaded, a: &Arguments) -> Result<(), String> {
                     },
                 },
             )?;
-            let record = crate::session_goal::read(&scope.root)?
-                .ok_or("goal prepare requires the current canonical Goal")?;
-            let corrected_integration = integration
-                && scope.is_session()
-                && crate::session_goal::owner_correction::uncredited_binding(&record)?.is_some();
+            let corrected_integration = prepared.corrected_integration;
             // An integration over the conversation journey freezes its
             // accepted members when that freeze would succeed now; otherwise
             // the route omits the flag and the response says why.
@@ -249,32 +245,28 @@ pub(super) fn command(l: &config::Loaded, a: &Arguments) -> Result<(), String> {
             } else {
                 crate::emitted::slot("REVIEW_DECISION")
             };
+            let journey_integration = integration && journey_omitted.is_none();
+            let binding = prepared.begin_binding(l, &scope, command, journey_integration)?;
             let mut begin = crate::emitted::Route::new([
                 "work",
                 "begin",
                 "change",
-                "--goal",
-                record["goal"].as_str().unwrap_or_default(),
-                "--goal-id",
-                goal_id,
-                "--requirement",
-                ids,
-                "--artifact",
-                checker,
-                "--check-command",
-                command,
-                "--review-policy",
-                review.as_str(),
-                "--detail",
-            ]);
+                "--goal-preparation",
+                binding.as_str(),
+            ])
+            .option_value("--goal-id", goal_id)
+            .option_value("--requirement", ids)
+            .option_value("--artifact", checker)
+            .option_value("--check-command", command)
+            .words(["--review-policy", review.as_str(), "--detail"]);
             if integration {
                 begin = begin.words(["--scope", "integration"]);
-                if journey_omitted.is_none() {
+                if journey_integration {
                     begin = begin.words(["--journey-integration"]);
                 }
             }
             if let Some(basis) = a.options.get("basis") {
-                begin = begin.words(["--basis", basis.as_str()]);
+                begin = begin.option_value("--basis", basis);
             }
             if project_selected {
                 begin = begin.words(["--project-goal"]);
@@ -282,16 +274,26 @@ pub(super) fn command(l: &config::Loaded, a: &Arguments) -> Result<(), String> {
             let route = if corrected_integration && journey_omitted.is_some() {
                 Value::Null
             } else {
-                crate::work::compact::continuation_route(&l.path, begin)
+                match crate::session_goal::requirements::bounded_goal_route(
+                    l,
+                    &begin,
+                    a.options.contains_key("config"),
+                ) {
+                    Some(route) => route,
+                    None => json!({"command":begin.config(&l.path).full_argv()?,
+                        "sameExecutableRequired":false,"sameConfigRequired":false,
+                        "argumentBudgetExceeded":"required command arguments exceed the compact route budget; this is the full route"}),
+                }
             };
             let scope_label = match prepared.scope {
                 crate::session_goal::requirements::ContractScope::Project => "project",
                 crate::session_goal::requirements::ContractScope::Session => "session",
             };
             print_json(&json!({"kind":"named_coverage_preparation","readOnly":true,
-                "goalId":prepared.goal_id,"selectedRequirementIds":prepared.requirements.split(',').collect::<Vec<_>>(),
+                "goalId":prepared.goal_id,"expectedGoalEventSha256":prepared.event_sha256,
+                "selectedRequirementIds":prepared.requirements.split(',').collect::<Vec<_>>(),
                 "contractScope":scope_label,"projectIdentitySha256":prepared.project_identity,
-                "checker":{"path":checker,"sha256":crate::session_goal::requirements::checker_input(l, checker, command)?.sha256,
+                "checker":{"path":checker,"sha256":prepared.checker_sha256,
                     "derived":!a.options.contains_key("artifact"),"via":derived.via},
                 "integration":integration,"beginRoute":route,"journeyIntegrationOmitted":journey_omitted,
                 "readiness":readiness,
@@ -354,6 +356,7 @@ pub(super) fn command(l: &config::Loaded, a: &Arguments) -> Result<(), String> {
                     l,
                     &record,
                     !scope.is_session(),
+                    a.options.contains_key("config"),
                 )?)
             } else {
                 print_json(&record)

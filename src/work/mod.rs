@@ -12,7 +12,7 @@ pub(crate) mod lost_observation;
 pub(crate) mod review_receipt;
 #[cfg(test)]
 pub(crate) use begin::begin;
-pub(crate) use begin::{begin_with_pre_return, BasisOrigin, BeginOptions};
+pub(crate) use begin::{begin_with_pre_return, BasisOrigin, BeginOptions, PreparedGoalStart};
 pub(crate) mod action_text;
 pub(crate) mod closeout;
 pub(crate) mod compact;

@@ -168,6 +168,19 @@ fn restored(route: &Value, invocation: &[String]) -> Vec<String> {
     argv
 }
 
+fn filled_begin(route: &Value, invocation: &[String]) -> Vec<String> {
+    restored(route, invocation)
+        .into_iter()
+        .map(|word| {
+            if word == "<REVIEW_DECISION>" {
+                "required".to_owned()
+            } else {
+                word
+            }
+        })
+        .collect()
+}
+
 fn assert_source(value: &Value, goal: &str, revision: u32, card_path: &str, card: &str) {
     use sha2::{Digest, Sha256};
     assert_eq!(value["goalId"], "r9");
@@ -449,16 +462,7 @@ fn implicit_project_routes_keep_scope_when_a_native_goal_shares_the_id() {
     );
     assert_eq!(prepared["checker"]["path"], "scripts/check.sh");
     assert_eq!(super::setup_first_work::tree(&project.root), before);
-    let begin = restored(&prepared["beginRoute"], &prepare)
-        .into_iter()
-        .map(|word| {
-            if word == "<REVIEW_DECISION>" {
-                "required".to_owned()
-            } else {
-                word
-            }
-        })
-        .collect::<Vec<_>>();
+    let begin = filled_begin(&prepared["beginRoute"], &prepare);
 
     // The native scope now has an independently registered Goal with the
     // same ID, a different source, and a different obligation.
@@ -562,15 +566,7 @@ fn implicit_project_routes_keep_scope_when_a_native_goal_shares_the_id() {
             .count(),
         1
     );
-    // Ordinary Work may join the current native journey. Its explicit
-    // named coverage still belongs to the project Goal.
-    let native_after_begin = project.status();
-    assert_eq!(native_after_begin["goal"], "Other Goal");
-    assert_eq!(row(&native_after_begin, "N1")["state"], "unmapped");
-    assert_eq!(
-        native_after_begin["continuation"]["source"],
-        native["continuation"]["source"]
-    );
+    assert_eq!(project.native_store_snapshot(), native_before);
     let mapped = project.value(&["goal", "status", "--project", "--json"], None);
     for (id, _) in ROWS {
         assert_eq!(row(&mapped, id)["support"][0]["mapping"]["work"], work);
@@ -582,6 +578,8 @@ fn implicit_project_routes_keep_scope_when_a_native_goal_shares_the_id() {
     assert!(!stale.status.success(), "{stale:?}");
     let missing = project.call_exact_argv(&original[..original.len() - 1]);
     assert!(!missing.status.success(), "{missing:?}");
+    let repeated = project.call_exact_argv(&begin);
+    assert!(!repeated.status.success(), "{repeated:?}");
     assert_eq!(super::setup_first_work::tree(&project.root), project_after);
     assert_eq!(project.native_store_snapshot(), native_after);
 }
@@ -659,21 +657,39 @@ fn deep_quoted_goal_routes_execute_with_only_declared_transport_restoration() {
     assert_eq!(row["state"], "unmapped");
     assert_eq!(summary["omittedRequirements"], 0);
 
+    let implicit_cover = &cover[..cover.len() - 2];
+    let implicit = exact_value(&project, implicit_cover);
+    assert_eq!(implicit["original"]["sameConfigDiscoveryRequired"], true);
+    assert_eq!(implicit["original"]["sameConfigRequired"], false);
+    let implicit_original = restored(&implicit["original"], implicit_cover);
+    assert!(!implicit_original.iter().any(|word| word == "--config"));
+    assert_source(
+        &exact_value(&project, &implicit_original),
+        goal,
+        3,
+        card_path,
+        &card,
+    );
+
     let shell = report["next"]["commands"][1].as_str().unwrap();
     let prepared = exact_value(&project, &["/bin/sh".into(), "-c".into(), shell.into()]);
     assert_eq!(prepared, exact_value(&project, &printed[1]));
     assert_eq!(prepared["checker"]["path"], "scripts/check.sh");
     assert_eq!(prepared["contractScope"], "project");
     assert_eq!(super::setup_first_work::tree(&project.root), before);
+    assert_eq!(prepared["expectedGoalEventSha256"], event);
+    let begin = restored(&prepared["beginRoute"], &printed[1]);
+    let binding = option(&begin, "--goal-preparation").unwrap();
+    assert_eq!(binding.len(), 64);
     assert_eq!(
-        restored(&prepared["beginRoute"], &printed[1]),
+        begin,
         [
             executable,
             "work",
             "begin",
             "change",
-            "--goal",
-            goal,
+            "--goal-preparation",
+            binding,
             "--goal-id",
             "r9",
             "--requirement",
@@ -787,4 +803,289 @@ fn goal_summary_measures_the_current_omission_count_at_the_response_boundary() {
             output.stdout.len()
         );
     }
+}
+
+fn refuse_begin_without_writes(project: &Project, argv: &[String], expected: &str) {
+    let files = super::setup_first_work::tree(&project.root);
+    let native = project.native_store_snapshot();
+    let output = project.call_exact_argv(argv);
+    assert!(!output.status.success(), "{output:?}");
+    let error = String::from_utf8_lossy(&output.stderr);
+    let json_error = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        error.contains(expected) || json_error.contains(expected),
+        "{output:?}"
+    );
+    assert_eq!(super::setup_first_work::tree(&project.root), files);
+    assert_eq!(project.native_store_snapshot(), native);
+}
+
+#[test]
+fn prepared_native_begin_refuses_a_changed_goal_or_conversation_before_writes() {
+    let (mut project, _outside, check) = fresh("goal-preparation-context", None);
+    setup(&project, &check, true);
+    let owner_goal = format!("--literal 목표 'one' \"two\" {}", "x".repeat(1100));
+    project.file("owner-card.md", "Original prepared obligation.\n");
+    project.file("other-card.md", "Different obligation with the same ID.\n");
+    let register = |p: &Project, goal: &str, source: &str, obligation: &str| {
+        p.value(
+            &[
+                "goal",
+                "incorporate",
+                "--goal-id",
+                "r9",
+                &format!("--goal={goal}"),
+            ],
+            None,
+        );
+        p.value(
+            &[
+                "goal",
+                "require",
+                "--goal-id",
+                "r9",
+                "--requirement",
+                "S1",
+                "--obligation",
+                obligation,
+                "--artifact",
+                source,
+            ],
+            None,
+        );
+        p.value(&["goal", "cover", "--goal-id", "r9"], None)
+    };
+    project.set_native_session("prepared-original-context");
+    let recorded = register(
+        &project,
+        &owner_goal,
+        "owner-card.md",
+        "Original prepared obligation.",
+    );
+    let config = project.root.join("exitbind.json");
+    let prepare = [
+        env!("CARGO_BIN_EXE_exitbind"),
+        "goal",
+        "prepare",
+        "--goal-id",
+        "r9",
+        "--requirement",
+        "S1",
+        "--artifact",
+        "scripts/check.sh",
+        "--check-command",
+        "sh scripts/check.sh",
+        "--config",
+        config.to_str().unwrap(),
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    let before = project.native_store_snapshot();
+    let prepared = exact_value(&project, &prepare);
+    assert_eq!(project.native_store_snapshot(), before);
+    assert_eq!(prepared["expectedGoalEventSha256"], recorded["eventSha256"]);
+    assert!(
+        serde_json::to_vec(&prepared["beginRoute"]["command"])
+            .unwrap()
+            .len()
+            <= 1024
+    );
+    let begin = filled_begin(&prepared["beginRoute"], &prepare);
+    assert_eq!(option(&begin, "--goal"), None);
+    let marker = begin
+        .iter()
+        .position(|word| word == "--goal-preparation")
+        .unwrap();
+
+    let mut no_binding = begin.clone();
+    no_binding.drain(marker..=marker + 1);
+    refuse_begin_without_writes(&project, &no_binding, "work begin requires --goal GOAL");
+    let mut no_value = begin.clone();
+    no_value.remove(marker + 1);
+    refuse_begin_without_writes(&project, &no_value, "requires a value");
+    let mut side_effect = begin.clone();
+    side_effect.extend(["--pre-return-command".into(), "sh scripts/check.sh".into()]);
+    refuse_begin_without_writes(&project, &side_effect, "is not supported by");
+
+    let original_session = project.native_session.take();
+    refuse_begin_without_writes(
+        &project,
+        &begin,
+        "requires its original native conversation",
+    );
+    project.set_native_session("prepared-different-context");
+    let alternate = register(
+        &project,
+        "Other Goal",
+        "other-card.md",
+        "Different obligation with the same ID.",
+    );
+    assert_ne!(alternate["eventSha256"], recorded["eventSha256"]);
+    refuse_begin_without_writes(&project, &begin, "Goal preparation changed");
+    project.native_session = original_session;
+
+    project.value(
+        &[
+            "goal",
+            "incorporate",
+            "--goal-id",
+            "r9",
+            &format!("--goal={owner_goal}"),
+            "--obligation",
+            "Additional evidence leaves the named requirement unchanged.",
+        ],
+        None,
+    );
+    refuse_begin_without_writes(&project, &begin, "Goal preparation changed");
+
+    // A checker command is a caller-supplied input. A full route carries
+    // that argument intact when it alone exceeds the compact preference.
+    let check = format!("sh scripts/check.sh {}", "y".repeat(1100));
+    let mut long_prepare = prepare;
+    let checker = long_prepare
+        .iter()
+        .position(|word| word == "--check-command")
+        .unwrap();
+    long_prepare[checker + 1] = check.clone();
+    let prepared = exact_value(&project, &long_prepare);
+    assert!(prepared["beginRoute"]["argumentBudgetExceeded"].is_string());
+    assert_eq!(prepared["beginRoute"]["sameConfigRequired"], false);
+    assert_eq!(prepared["beginRoute"]["sameExecutableRequired"], false);
+    let fresh = filled_begin(&prepared["beginRoute"], &long_prepare);
+    let started = exact_value(&project, &fresh);
+    let work = started["work"].as_str().unwrap();
+    let token = work.strip_prefix("smw_").unwrap();
+    let ledger = fs::read_to_string(
+        project
+            .root
+            .join(format!(".exitbind/runs/work-{token}.jsonl")),
+    )
+    .unwrap();
+    let start: Value = serde_json::from_str(ledger.lines().next().unwrap()).unwrap();
+    assert_eq!(start["goal"], owner_goal);
+    assert_eq!(start["checkPolicy"]["command"], check);
+    assert_eq!(start["reviewPolicy"]["decision"], "required");
+    assert_eq!(
+        row(&project.status(), "S1")["support"][0]["mapping"]["work"],
+        work
+    );
+    refuse_begin_without_writes(&project, &fresh, "Goal preparation changed");
+}
+
+#[test]
+fn partially_recorded_project_preparation_cannot_start_a_second_work() {
+    use sha2::{Digest, Sha256};
+
+    let (project, _outside, check) = fresh("prepared-project-partial-start", None);
+    let report = setup(&project, &check, true);
+    let commands = printed(&report);
+    exact_value(&project, &commands[0]);
+    let prepare = &commands[1];
+    let prepared = exact_value(&project, prepare);
+    let begin = filled_begin(&prepared["beginRoute"], prepare);
+    let binding = option(&begin, "--goal-preparation").unwrap();
+    let token = format!(
+        "{:x}",
+        Sha256::digest(format!("exitbind.prepared-project-work.v1\n{binding}"))
+    );
+    let runs = project.root.join(".exitbind/runs");
+    fs::write(
+        runs.join(format!("work-{token}.named-goal-scope.json")),
+        "Occupied fixture path represents a post-start companion write failure.",
+    )
+    .unwrap();
+    let goal = project.goal_journal().unwrap();
+    let partial = project.call_exact_argv(&begin);
+    assert!(!partial.status.success(), "{partial:?}");
+    assert!(
+        String::from_utf8_lossy(&partial.stdout).contains(&format!("smw_{token}")),
+        "{partial:?}"
+    );
+    assert!(runs.join(format!("work-{token}.jsonl")).is_file());
+    assert_eq!(project.goal_journal().unwrap(), goal);
+    refuse_begin_without_writes(&project, &begin, "already has a ledger");
+
+    let alternate_review = begin
+        .into_iter()
+        .map(|word| {
+            if word == "required" {
+                "omitted".to_owned()
+            } else {
+                word
+            }
+        })
+        .collect::<Vec<_>>();
+    refuse_begin_without_writes(&project, &alternate_review, "already has a ledger");
+    assert_eq!(
+        project
+            .run_entries()
+            .iter()
+            .filter(|path| path.ends_with(".jsonl"))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn prepared_begin_keeps_option_like_values_as_single_arguments() {
+    let project = Project::new("goal-preparation-option-values");
+    project.file("card.md", "Check the exact source.\n");
+    project.file("--check.sh", "test -s card.md\n");
+    project.value(
+        &[
+            "goal",
+            "incorporate",
+            "--goal-id=--round",
+            "--goal",
+            "Check source",
+            "--project",
+        ],
+        None,
+    );
+    project.value(
+        &[
+            "goal",
+            "require",
+            "--goal-id=--round",
+            "--requirement=--row",
+            "--obligation",
+            "Check the exact source.",
+            "--artifact",
+            "card.md",
+            "--project",
+        ],
+        None,
+    );
+    project.value(&["goal", "cover", "--goal-id=--round", "--project"], None);
+    let config = project.root.join("exitbind.json");
+    let prepare = [
+        env!("CARGO_BIN_EXE_exitbind"),
+        "goal",
+        "prepare",
+        "--goal-id=--round",
+        "--requirement=--row",
+        "--artifact=--check.sh",
+        "--check-command",
+        "sh ./--check.sh",
+        "--project",
+        "--config",
+        config.to_str().unwrap(),
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    let prepared = exact_value(&project, &prepare);
+    let begin = filled_begin(&prepared["beginRoute"], &prepare);
+    for word in [
+        "--goal-id=--round",
+        "--requirement=--row",
+        "--artifact=--check.sh",
+    ] {
+        assert!(begin.iter().any(|argument| argument == word), "{begin:?}");
+    }
+    let started = exact_value(&project, &begin);
+    let status = project.value(&["goal", "status", "--project", "--json"], None);
+    assert_eq!(
+        row(&status, "--row")["support"][0]["mapping"]["work"],
+        started["work"]
+    );
 }
