@@ -131,6 +131,10 @@ pub(super) struct Contract {
     pub integration: bool,
     pub requirements: Vec<BoundRequirement>,
     pub checker_input: CheckerInput,
+    /// Older readers reject this field instead of inferring Project scope
+    /// for a prepared native start whose companions are still missing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prepared_native_scope: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]

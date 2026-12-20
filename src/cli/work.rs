@@ -2528,10 +2528,9 @@ pub(super) fn work_command(l: &config::Loaded, a: &Arguments) -> Result<(), Stri
                     crate::session_goal::requirements::ContractScope::Project
                 },
             );
-            let named = if named_requested {
-                Some(crate::session_goal::requirements::prepare(
-                    crate::session_goal::requirements::PrepareRequest {
-                        root: &named_scope.as_ref().expect("named scope").root,
+            let named = if let Some(scope) = named_scope.as_ref() {
+                let request = crate::session_goal::requirements::PrepareRequest {
+                        root: &scope.root,
                         loaded: l,
                         goal_id: option(a, "goal-id", "named Work requires --goal-id ID")?,
                         ids: option(a, "requirement", "named Work requires --requirement IDs")?,
@@ -2540,8 +2539,12 @@ pub(super) fn work_command(l: &config::Loaded, a: &Arguments) -> Result<(), Stri
                         basis: a.options.get("basis").map(String::as_str),
                         integration,
                         scope: named_contract_scope,
-                    },
-                )?)
+                    };
+                Some(if goal_preparation.is_some() {
+                    crate::session_goal::requirements::prepare_start(request, scope)?
+                } else {
+                    crate::session_goal::requirements::prepare(request)?
+                })
             } else {None};
             let check_command = option(a, "check-command", "work begin requires --check-command COMMAND")?;
             let prepared_start = if let Some(binding) = goal_preparation {

@@ -25,8 +25,8 @@ pub(crate) use mutation::{assign, assign_prepared_start, cover, require};
 pub(crate) use successor::{assign_successor, ensure_linked_for_retirement};
 pub(crate) use view::{all_current, bounded_goal_route, cover_summary, projection_selected};
 pub(crate) use work::{
-    prepare, prepare_successor_replay, project_progress_for_work, write_scope_companion,
-    ContractScope, PrepareRequest, Prepared,
+    prepare, prepare_start, prepare_successor_replay, project_progress_for_work,
+    write_scope_companion, ContractScope, PrepareRequest, Prepared,
 };
 
 pub(crate) use work::{checker_input, current_checker_evidence};

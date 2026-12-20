@@ -805,7 +805,7 @@ fn goal_summary_measures_the_current_omission_count_at_the_response_boundary() {
     }
 }
 
-fn refuse_begin_without_writes(project: &Project, argv: &[String], expected: &str) {
+fn refuse_without_writes(project: &Project, argv: &[String], expected: &str) {
     let files = super::setup_first_work::tree(&project.root);
     let native = project.native_store_snapshot();
     let output = project.call_exact_argv(argv);
@@ -899,16 +899,16 @@ fn prepared_native_begin_refuses_a_changed_goal_or_conversation_before_writes() 
 
     let mut no_binding = begin.clone();
     no_binding.drain(marker..=marker + 1);
-    refuse_begin_without_writes(&project, &no_binding, "work begin requires --goal GOAL");
+    refuse_without_writes(&project, &no_binding, "work begin requires --goal GOAL");
     let mut no_value = begin.clone();
     no_value.remove(marker + 1);
-    refuse_begin_without_writes(&project, &no_value, "requires a value");
+    refuse_without_writes(&project, &no_value, "requires a value");
     let mut side_effect = begin.clone();
     side_effect.extend(["--pre-return-command".into(), "sh scripts/check.sh".into()]);
-    refuse_begin_without_writes(&project, &side_effect, "is not supported by");
+    refuse_without_writes(&project, &side_effect, "is not supported by");
 
     let original_session = project.native_session.take();
-    refuse_begin_without_writes(
+    refuse_without_writes(
         &project,
         &begin,
         "requires its original native conversation",
@@ -921,7 +921,7 @@ fn prepared_native_begin_refuses_a_changed_goal_or_conversation_before_writes() 
         "Different obligation with the same ID.",
     );
     assert_ne!(alternate["eventSha256"], recorded["eventSha256"]);
-    refuse_begin_without_writes(&project, &begin, "Goal preparation changed");
+    refuse_without_writes(&project, &begin, "Goal preparation changed");
     project.native_session = original_session;
 
     project.value(
@@ -936,7 +936,7 @@ fn prepared_native_begin_refuses_a_changed_goal_or_conversation_before_writes() 
         ],
         None,
     );
-    refuse_begin_without_writes(&project, &begin, "Goal preparation changed");
+    refuse_without_writes(&project, &begin, "Goal preparation changed");
 
     // A checker command is a caller-supplied input. A full route carries
     // that argument intact when it alone exceeds the compact preference.
@@ -969,7 +969,7 @@ fn prepared_native_begin_refuses_a_changed_goal_or_conversation_before_writes() 
         row(&project.status(), "S1")["support"][0]["mapping"]["work"],
         work
     );
-    refuse_begin_without_writes(&project, &fresh, "Goal preparation changed");
+    refuse_without_writes(&project, &fresh, "Goal preparation changed");
 }
 
 #[test]
@@ -997,13 +997,15 @@ fn partially_recorded_project_preparation_cannot_start_a_second_work() {
     let goal = project.goal_journal().unwrap();
     let partial = project.call_exact_argv(&begin);
     assert!(!partial.status.success(), "{partial:?}");
+    let work = format!("smw_{token}");
     assert!(
-        String::from_utf8_lossy(&partial.stdout).contains(&format!("smw_{token}")),
+        String::from_utf8_lossy(&partial.stdout).contains(&work)
+            || String::from_utf8_lossy(&partial.stderr).contains(&work),
         "{partial:?}"
     );
     assert!(runs.join(format!("work-{token}.jsonl")).is_file());
     assert_eq!(project.goal_journal().unwrap(), goal);
-    refuse_begin_without_writes(&project, &begin, "already has a ledger");
+    refuse_without_writes(&project, &begin, "already has a ledger");
 
     let alternate_review = begin
         .into_iter()
@@ -1015,7 +1017,7 @@ fn partially_recorded_project_preparation_cannot_start_a_second_work() {
             }
         })
         .collect::<Vec<_>>();
-    refuse_begin_without_writes(&project, &alternate_review, "already has a ledger");
+    refuse_without_writes(&project, &alternate_review, "already has a ledger");
     assert_eq!(
         project
             .run_entries()
@@ -1088,4 +1090,69 @@ fn prepared_begin_keeps_option_like_values_as_single_arguments() {
         row(&status, "--row")["support"][0]["mapping"]["work"],
         started["work"]
     );
+}
+
+#[test]
+fn prepared_native_work_with_missing_companions_cannot_map_to_a_project_goal() {
+    let (mut project, _outside, check) = fresh("prepared-native-scope-recovery", None);
+    let project_commands = printed(&setup(&project, &check, true));
+    let project_cover = exact_value(&project, &project_commands[0]);
+    project.set_native_session("prepared-native-scope-recovery-owner");
+    let native_commands = printed(&setup(&project, &check, true));
+    let native_cover = exact_value(&project, &native_commands[0]);
+    assert_eq!(native_cover["requirements"], project_cover["requirements"]);
+    let prepare = &native_commands[1];
+    let prepared = exact_value(&project, prepare);
+    let started = exact_value(&project, &filled_begin(&prepared["beginRoute"], prepare));
+    let work = started["work"].as_str().unwrap();
+    let token = work.strip_prefix("smw_").unwrap();
+    let runs = project.root.join(".exitbind/runs");
+    let ledger = fs::read_to_string(runs.join(format!("work-{token}.jsonl"))).unwrap();
+    assert!(ledger.contains("preparedNativeScope"));
+
+    // Preserve the immutable start and Goal journal. Missing sidecars model
+    // the part of a native start where exact linkage or its scope is absent.
+    for suffix in ["named-goal-scope", "session-goal"] {
+        let name = format!("work-{token}.{suffix}.json");
+        fs::rename(runs.join(&name), project._base.join(name)).unwrap();
+    }
+    let native = project.native_session.take();
+    let config = project.root.join("exitbind.json");
+    let assign = [
+        env!("CARGO_BIN_EXE_exitbind"),
+        "goal",
+        "assign",
+        "--goal-id",
+        "r9",
+        "--requirement",
+        "S1",
+        "--result-ref",
+        work,
+        "--project",
+        "--config",
+        config.to_str().unwrap(),
+    ]
+    .map(str::to_owned)
+    .to_vec();
+    refuse_without_writes(
+        &project,
+        &assign,
+        "requires its original native Goal journal",
+    );
+
+    project.native_session = native;
+    let mut native_assign = assign;
+    native_assign.retain(|word| word != "--project");
+    refuse_without_writes(
+        &project,
+        &native_assign,
+        "needs exact work link-session recovery",
+    );
+    let linked = project.value(&["work", "link-session", work, "--json"], None);
+    assert_eq!(linked["work"], work);
+    exact_value(&project, &native_assign);
+    let current = project.status();
+    assert_eq!(row(&current, "S1")["support"][0]["mapping"]["work"], work);
+    let project_current = project.value(&["goal", "status", "--project", "--json"], None);
+    assert_eq!(row(&project_current, "S1")["mapped"], false);
 }

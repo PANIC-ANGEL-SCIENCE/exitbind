@@ -101,7 +101,31 @@ pub(crate) fn checker_input(
 }
 
 pub(crate) fn prepare(request: PrepareRequest<'_>) -> Result<Prepared, String> {
-    prepare_inner(request, false)
+    prepare_inner(request, false, None)
+}
+
+pub(crate) fn prepare_start(
+    request: PrepareRequest<'_>,
+    scope: &super::super::native::Scope,
+) -> Result<Prepared, String> {
+    let native = scope
+        .is_session()
+        .then(|| native_scope_digest(scope))
+        .transpose()?;
+    prepare_inner(request, false, native)
+}
+
+fn native_scope_digest(scope: &super::super::native::Scope) -> Result<String, String> {
+    scope.require_owner()?;
+    let (Some(session), Some(owner)) = (&scope.session, &scope.owner) else {
+        return Err("prepared named Work requires its original native Goal journal".into());
+    };
+    Ok(hash::value(&json!({
+        "kind":"exitbind.prepared-native-named-scope.v1",
+        "host":session.host,
+        "journal":session.key,
+        "owner":owner.identity_sha256,
+    })))
 }
 
 /// Inspect the frozen contract for actual successor linkage recovery. Closed
@@ -109,10 +133,14 @@ pub(crate) fn prepare(request: PrepareRequest<'_>) -> Result<Prepared, String> {
 /// already-applied mapping replay after closure; ordinary assignment continues
 /// to use `prepare` and retains its open-Goal guard.
 pub(crate) fn prepare_successor_replay(request: PrepareRequest<'_>) -> Result<Prepared, String> {
-    prepare_inner(request, true)
+    prepare_inner(request, true, None)
 }
 
-fn prepare_inner(request: PrepareRequest<'_>, allow_closed: bool) -> Result<Prepared, String> {
+fn prepare_inner(
+    request: PrepareRequest<'_>,
+    allow_closed: bool,
+    prepared_native_scope: Option<String>,
+) -> Result<Prepared, String> {
     let PrepareRequest {
         root,
         loaded,
@@ -151,6 +179,7 @@ fn prepare_inner(request: PrepareRequest<'_>, allow_closed: bool) -> Result<Prep
         integration,
         requirements: vec![],
         checker_input,
+        prepared_native_scope,
     };
     let marker = format!(
         "{PREFIX}header:{}",
@@ -322,6 +351,13 @@ pub(super) fn parse_contract(loaded: &Loaded, work_id: &str) -> Result<(Contract
     }
     let mut contract: Contract =
         serde_json::from_str(marker).map_err(|_| "Work requirement contract is malformed")?;
+    if contract
+        .prepared_native_scope
+        .as_deref()
+        .is_some_and(|scope| !valid_hash(scope))
+    {
+        return Err("prepared native named Work scope is malformed".into());
+    }
     if !contract.requirements.is_empty() {
         return Err("Work requirement header must not duplicate entries".into());
     }
@@ -381,7 +417,25 @@ fn contract_scope_for_start_with_access(
     contract: &Contract,
     access: crate::session_goal::native::Access,
 ) -> Result<ContractScope, String> {
-    if let Some(scope) = scope_companion(loaded, work_id, start, contract)? {
+    let companion = scope_companion(loaded, work_id, start, contract)?;
+    if let Some(expected) = contract.prepared_native_scope.as_deref() {
+        let scope = super::super::native::scope_with_access(loaded, access)?;
+        if native_scope_digest(&scope)? != expected || companion == Some(ContractScope::Project) {
+            return Err("prepared named Work selects a different native Goal journal".into());
+        }
+        if companion.is_none() {
+            let linked = super::super::association::context_for_work_readonly(loaded, work_id);
+            if !matches!(
+                linked.context,
+                super::super::association::WorkContext::Owner(_)
+            ) || linked.owner_root.as_ref() != Some(&scope.root)
+            {
+                return Err("prepared native named Work needs exact work link-session recovery before mapping".into());
+            }
+        }
+        return Ok(ContractScope::Session);
+    }
+    if let Some(scope) = companion {
         return Ok(scope);
     }
     let context = if access == crate::session_goal::native::Access::RequireWritable {

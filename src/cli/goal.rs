@@ -210,7 +210,7 @@ pub(super) fn command(l: &config::Loaded, a: &Arguments) -> Result<(), String> {
                 Some("integration") => true,
                 Some(_) => return Err("named Work scope must be integration when supplied".into()),
             };
-            let prepared = crate::session_goal::requirements::prepare(
+            let prepared = crate::session_goal::requirements::prepare_start(
                 crate::session_goal::requirements::PrepareRequest {
                     root: &scope.root,
                     loaded: l,
@@ -226,6 +226,7 @@ pub(super) fn command(l: &config::Loaded, a: &Arguments) -> Result<(), String> {
                         crate::session_goal::requirements::ContractScope::Project
                     },
                 },
+                &scope,
             )?;
             let corrected_integration = prepared.corrected_integration;
             // An integration over the conversation journey freezes its
