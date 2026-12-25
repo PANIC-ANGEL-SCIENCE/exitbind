@@ -1261,11 +1261,10 @@ fn reserved_work_only_forms_work_in_fresh_conflicting_recipient_sessions() {
     let reviewer = c.f.ok(&["work", "detail", &work, "--json"], b"");
     assert_eq!(reviewer["recipient"]["role"], "reviewer");
     assert_eq!(reviewer["complete"], true);
-    assert!(reviewer["sections"]["evidence"]["items"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|item| item["kind"] == "check" && item["status"] == "passed"));
+    assert_eq!(
+        reviewer["sections"]["evidence"]["deliveryStatus"]["check"],
+        "passed"
+    );
     let reviewer_form = delivered_return(&reviewer, "approved");
     let review = conflicting_recipient(&c, &reviewer_form, "reviewer", b"Reviewed frozen evidence");
     assert!(review.status.success(), "{review:?}");
