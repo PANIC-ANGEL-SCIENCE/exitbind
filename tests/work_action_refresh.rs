@@ -532,6 +532,7 @@ fn unreadable_required_scope_withholds_dependent_forms_but_keeps_block_report() 
 #[test]
 fn recoverable_grouped_overflow_keeps_current_forms_conditional_on_section_reads() {
     use sha2::{Digest, Sha256};
+    use std::fmt::Write as _;
 
     let base = support::temp("paged required scope");
     let root = base
@@ -702,11 +703,10 @@ fn recoverable_grouped_overflow_keeps_current_forms_conditional_on_section_reads
         let section: Value = serde_json::from_slice(&bytes).unwrap();
         if name == "evidence" {
             let artifact = &section["items"][0]["artifact"];
-            let expected_hex = scope
-                .as_bytes()
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>();
+            let mut expected_hex = String::with_capacity(scope.len() * 2);
+            for byte in scope.as_bytes() {
+                write!(&mut expected_hex, "{byte:02x}").unwrap();
+            }
             assert_eq!(artifact["contentHex"], expected_hex);
             assert_eq!(artifact["contentText"], scope);
             assert_eq!(
