@@ -26,8 +26,13 @@ pub(super) fn command(l: &config::Loaded, a: &Arguments) -> Result<(), String> {
         .filter(|role| matches!(*role, "worker" | "reviewer"))
         .map(str::to_owned)
     {
-        if let Some(missing) = crate::work::recipient_handoff::missing_for_navigation(l, work) {
-            crate::work::recipient_handoff::block_navigation(&mut value, &role, missing);
+        let binding = value["binding"].as_str().unwrap_or_default().to_owned();
+        if let Some(missing) =
+            crate::work::recipient_handoff::navigation(l, work, &binding, |detail| {
+                grouped_delivery_fits(l, detail)
+            })
+        {
+            crate::work::recipient_handoff::apply_navigation(&mut value, &role, missing);
             let mut navigation = value.clone();
             navigation.as_object_mut().unwrap().remove("guidance");
             if serde_json::to_vec(&navigation)

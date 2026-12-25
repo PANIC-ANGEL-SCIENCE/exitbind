@@ -77,6 +77,20 @@ fn read_after_reads(
     next: &Value,
     after_reads: impl FnOnce() -> Result<(), String>,
 ) -> Result<(Value, Option<GrantOffer>), String> {
+    let result = assemble_after_reads(loaded, work, snapshot, next, after_reads)?;
+    if !fits_grouped(&result.0)? {
+        return Err("grouped work detail exceeds the bounded readable channel; use the current section routes".into());
+    }
+    Ok(result)
+}
+
+fn assemble_after_reads(
+    loaded: &Loaded,
+    work: &str,
+    snapshot: &RunSnapshot,
+    next: &Value,
+    after_reads: impl FnOnce() -> Result<(), String>,
+) -> Result<(Value, Option<GrantOffer>), String> {
     super::details::ensure_current_config(loaded)?;
     let mut canonical = next.clone();
     canonical
@@ -115,6 +129,25 @@ pub(crate) fn current(loaded: &Loaded, work: &str) -> Result<Value, String> {
     let snapshot = RunSnapshot::capture(loaded, &ledger)?;
     let next = super::next_from(loaded, work, &snapshot)?;
     read(loaded, work, &snapshot, &next)
+}
+
+/// Inspect the same current, fully verified facts without publishing the
+/// assembled value. The caller must not put an oversized value on the wire.
+pub(super) fn current_for_navigation(loaded: &Loaded, work: &str) -> Result<(Value, bool), String> {
+    let ledger = super::resolve(loaded, work)?;
+    let snapshot = RunSnapshot::capture(loaded, &ledger)?;
+    let next = super::next_from(loaded, work, &snapshot)?;
+    let (detail, _) = assemble_after_reads(loaded, work, &snapshot, &next, || Ok(()))?;
+    let fits = fits_grouped(&detail)?;
+    Ok((detail, fits))
+}
+
+fn fits_grouped(value: &Value) -> Result<bool, String> {
+    Ok(serde_json::to_vec(value)
+        .map_err(|error| error.to_string())?
+        .len()
+        + 1
+        <= MAX_GROUPED_BYTES)
 }
 
 /// Comparable identities for current instructions and evidence. Ledger
@@ -1253,10 +1286,6 @@ fn response(
         "actionForms":value["actionForms"], "warnings":next["warnings"],
     });
     super::effective_action::insert(&mut value, &canonical);
-    let bytes = serde_json::to_vec(&value).map_err(|error| error.to_string())?;
-    if bytes.len() + 1 > MAX_GROUPED_BYTES {
-        return Err("grouped work detail exceeds the bounded readable channel; use the current section routes".into());
-    }
     Ok((value, offer))
 }
 

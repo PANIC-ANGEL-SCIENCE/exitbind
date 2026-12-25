@@ -98,25 +98,24 @@ pub(crate) fn attach(loaded: &Loaded, work: &str, next: &Value, response: &mut V
     candidate.as_object_mut().unwrap().remove("effectiveAction");
     candidate["current"] = super::compact::minimal_current(&next["current"]);
     candidate["actionForms"] = super::action_forms::full(loaded, work, next, binding);
-    if next["action"] == "spawn" && matches!(next["role"].as_str(), Some("worker" | "reviewer")) {
-        let role = next["role"].as_str().unwrap_or_default();
-        super::recipient_handoff::withhold(&mut candidate["actionForms"], role);
-        candidate["actionForms"]["state"] = json!("required_context_missing");
-        candidate["actionForms"]["reason"] = json!({"code":"required_context_missing",
-            "detail":"current recipient instructions or evidence could not be read"});
-        if let Some(current) = candidate["current"].as_object_mut() {
-            current.remove("actionForm");
-        }
-        candidate["recipientHandoff"] = json!({"version":1,"state":"required_context_missing",
-            "missing":"current recipient instructions or evidence could not be read",
-            "recovery":next["current"]["details"]["grouped"],
-            "meaning":"Read the current scoped material before dependent mutation or approval."});
-    }
+    let role = next["role"]
+        .as_str()
+        .filter(|role| next["action"] == "spawn" && matches!(*role, "worker" | "reviewer"));
+    let navigation = role.map(|_| {
+        super::recipient_handoff::navigation(loaded, work, binding, |_| true).unwrap_or_else(|| {
+            if candidate["actionForms"]["state"] == "pending_assignment" {
+                super::recipient_handoff::section_reads(loaded, work, binding)
+            } else {
+                json!({"version":1,"state":"required_context_missing",
+                    "missing":"current recipient instructions or evidence could not be delivered",
+                    "recovery":null,
+                    "meaning":"Inspect the current assignment before dependent mutation or approval."})
+            }
+        })
+    });
     candidate = super::effective_action::attach(&candidate);
-    if candidate["recipientHandoff"]["state"] == "required_context_missing" {
-        candidate["effectiveAction"]["requiresDetail"] = json!(true);
-        candidate["effectiveAction"]["blocker"] = json!({"code":"required_context_missing",
-            "detail":"current recipient instructions or evidence could not be read"});
+    if let (Some(role), Some(navigation)) = (role, navigation.as_ref()) {
+        super::recipient_handoff::apply_navigation(&mut candidate, role, navigation.clone());
     }
     if size(&candidate) <= super::compact::MAX_RESPONSE_BYTES {
         *response = candidate;
@@ -141,17 +140,8 @@ pub(crate) fn attach(loaded: &Loaded, work: &str, next: &Value, response: &mut V
         "actionForm":{"state":next["current"]["actionForm"]["state"]},
     });
     candidate = super::effective_action::attach(&candidate);
-    if next["action"] == "spawn" && matches!(next["role"].as_str(), Some("worker" | "reviewer")) {
-        candidate["effectiveAction"]["exists"] = json!(false);
-        candidate["effectiveAction"]["kind"] = Value::Null;
-        candidate["effectiveAction"]["actorAction"] = json!("none");
-        candidate["effectiveAction"]["state"] = json!("blocked");
-        candidate["effectiveAction"]["requiresDetail"] = json!(true);
-        candidate["effectiveAction"]["blocker"] = json!({"code":"required_context_missing",
-            "detail":"current recipient instructions or evidence could not be read"});
-        candidate["recipientHandoff"] = json!({"version":1,"state":"required_context_missing",
-            "missing":"current recipient instructions or evidence could not be read",
-            "recovery":next["current"]["details"]["grouped"]});
+    if let (Some(role), Some(navigation)) = (role, navigation) {
+        super::recipient_handoff::apply_navigation(&mut candidate, role, navigation);
     }
     if size(&candidate) <= super::compact::MAX_RESPONSE_BYTES {
         *response = candidate;

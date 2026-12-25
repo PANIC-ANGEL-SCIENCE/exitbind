@@ -79,6 +79,12 @@ in the acting session, the current direct forms remain usable. A
 `required_context_missing` handoff names the missing material and offers a
 scoped read; dependent mutation and approval forms are withheld.
 
+When grouped detail exceeds its output bound but the required content remains
+readable, `section_reads_required` offers the current full-next route. Read all
+pages of its assignment, evidence and recipient sections, and the task section
+when applicable. Verify the Work, binding, offsets, lengths and hashes before
+using its current forms. The route does not record a read or grant permission.
+
 The actor projection keeps the selected guidance bodies and their identities
 while omitting memory reference transport paths. Existing scoped read routes
 remain available. Explicit `work detail` and `begin --detail` retain their

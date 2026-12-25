@@ -272,14 +272,37 @@ pub(crate) fn verify(detail: &mut Value, expected: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Project a missing current delivery on public navigation only. This does not
-/// change the canonical forms used by native delivery proofs.
-pub(crate) fn missing_for_navigation(loaded: &Loaded, work: &str) -> Option<Value> {
-    match super::readable::current(loaded, work) {
-        Ok(mut detail) => {
+/// Classify required current content independently of the grouped wire limit.
+/// A paged read is a condition on the displayed forms, not a read receipt.
+pub(crate) fn navigation(
+    loaded: &Loaded,
+    work: &str,
+    binding: &str,
+    public_detail_fits: impl FnOnce(&Value) -> bool,
+) -> Option<Value> {
+    match super::readable::current_for_navigation(loaded, work) {
+        Ok((mut detail, fits)) => {
+            if detail["binding"] != binding {
+                return Some(json!({"version":1,"state":"required_context_missing",
+                    "missing":"current assignment changed during navigation",
+                    "recovery":null,
+                    "meaning":"Refresh the current assignment before dependent mutation or approval."}));
+            }
             decorate(loaded, &mut detail);
-            (detail["recipientHandoff"]["state"] == "required_context_missing")
-                .then(|| detail["recipientHandoff"].clone())
+            if detail["recipientHandoff"]["state"] == "required_context_missing" {
+                return Some(detail["recipientHandoff"].clone());
+            }
+            let fits = fits && public_detail_fits(&detail);
+            if !fits && verified_complete(&detail) {
+                return Some(section_reads(loaded, work, binding));
+            }
+            if !fits {
+                return Some(json!({"version":1,"state":"required_context_missing",
+                    "missing":"current required instructions or evidence could not be verified",
+                    "recovery":null,
+                    "meaning":"Inspect the existing scoped section routes before dependent mutation or approval."}));
+            }
+            None
         }
         Err(_) => Some(json!({"version":1,"state":"required_context_missing",
             "missing":"current required instructions or evidence could not be read",
@@ -288,7 +311,50 @@ pub(crate) fn missing_for_navigation(loaded: &Loaded, work: &str) -> Option<Valu
     }
 }
 
-pub(crate) fn block_navigation(value: &mut Value, role: &str, missing: Value) {
+pub(crate) fn section_reads(loaded: &Loaded, work: &str, binding: &str) -> Value {
+    let mut route = crate::emitted::Route::new(["work", "next", work, "--full", "--json"])
+        .config(&loaded.path)
+        .within(1024)
+        .command_json();
+    crate::emitted::complete_known(&mut route, &loaded.path);
+    route["readOnly"] = json!(true);
+    json!({"version":1,"state":"section_reads_required",
+        "binding":binding,"recovery":route,
+        "meaning":"Follow the current full-next route. Stop if its Work or binding differs from this handoff. Read every assignment, evidence, recipient and applicable task section page and verify its binding, offsets, lengths and hashes before using current forms. This guidance records no read or permission."})
+}
+
+pub(crate) fn apply_navigation(value: &mut Value, role: &str, missing: Value) {
+    if missing["state"] == "section_reads_required" {
+        for pointer in ["/current/details", "/next/current/details"] {
+            if let Some(details) = value.pointer_mut(pointer).and_then(Value::as_object_mut) {
+                details.remove("grouped");
+            }
+        }
+        for pointer in [
+            "/actionForms",
+            "/effectiveAction",
+            "/current/actionForm",
+            "/next/current/actionForm",
+        ] {
+            if let Some(forms) = value.pointer_mut(pointer).filter(|forms| forms.is_object()) {
+                forms["requiresDetail"] = json!(true);
+                if forms["beforeEditing"].is_object() {
+                    forms["beforeEditing"]["requiresDetail"] = json!(true);
+                }
+                if pointer == "/effectiveAction" {
+                    forms["state"] = json!("requires_detail");
+                    forms["detail"] = json!({"route":"recipientHandoff.recovery",
+                        "summary":"Read and verify the required current section pages before using forms."});
+                } else if pointer != "/actionForms" {
+                    forms["detail"] = json!({"binding":missing["binding"],
+                        "route":"recipientHandoff.recovery",
+                        "summary":"Read and verify the required current section pages before using forms."});
+                }
+            }
+        }
+        value["recipientHandoff"] = missing;
+        return;
+    }
     for pointer in [
         "/actionForms",
         "/effectiveAction",

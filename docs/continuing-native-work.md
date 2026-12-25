@@ -84,6 +84,11 @@ required named context remains bound. If required material is unreadable,
 `recipientHandoff` names it and offers a scoped recovery read without presenting
 dependent mutation or approval as ready.
 
+If the grouped output exceeds its bound while the required bytes are readable,
+`section_reads_required` offers the current full-next route. Follow its section
+pages and verify their common Work and binding, offsets, length and hashes
+before using the current forms. This is read-only guidance, not a read receipt.
+
 `work expand WORK REFERENCE --json` returns exact JSON section bytes encoded
 as hex, with their hash, total byte count and offset. Each page carries at most
 24 KiB of section bytes; the complete response stays within 64 KiB. Follow

@@ -528,3 +528,223 @@ fn unreadable_required_scope_withholds_dependent_forms_but_keeps_block_report() 
     assert!(!run(&root, &read, None).status.success());
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn recoverable_grouped_overflow_keeps_current_forms_conditional_on_section_reads() {
+    use sha2::{Digest, Sha256};
+
+    let base = support::temp("paged required scope");
+    let root = base
+        .join("long-control-location-a".repeat(5))
+        .join("long-control-location-b".repeat(5))
+        .join("long-control-location-c".repeat(5));
+    fs::create_dir_all(&root).unwrap();
+    support::git_topology::repository(&root);
+    fs::write(root.join("README.md"), "Fixture\n").unwrap();
+    let setup = invoke(
+        &root,
+        &[
+            "setup",
+            "--mode",
+            "portable",
+            "--root",
+            ".",
+            "--worker-observe",
+            "README.md",
+            "--worker-write",
+            "README.md",
+            "--worker-commands",
+            "true",
+            "--goal",
+            "Retain recoverable scope",
+            "--check-command",
+            "true",
+            "--review-policy",
+            "required",
+            "--json",
+            "--apply",
+        ],
+    );
+    let begin = setup["next"]["argv"][0]
+        .as_array()
+        .unwrap()
+        .iter()
+        .skip(1)
+        .map(|arg| arg.as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    let started = value(run(&root, &begin, None));
+    let work = started["work"].as_str().unwrap();
+    let scope = format!(
+        "Valid UTF-8 scope payload with escaped bytes.\n{}",
+        "\u{1}".repeat(63_000)
+    );
+    assert_eq!(scope.len(), 63_046);
+    let scoped_output = run(&root, &form(&root, work, &started, "scoped"), Some(&scope));
+    assert!(scoped_output.stdout.len() <= 256 * 1024);
+    let scoped = value(scoped_output);
+    let handoff = &scoped["recipientHandoff"];
+    assert_eq!(handoff["state"], "section_reads_required", "{scoped}");
+    assert_eq!(scoped["effectiveAction"]["requiresDetail"], true);
+    assert!(handoff["meaning"]
+        .as_str()
+        .unwrap()
+        .contains("Stop if its Work or binding differs"));
+    let recovery = handoff["recovery"]["command"].as_array().unwrap();
+    assert_eq!(recovery[1], "work");
+    assert_eq!(recovery[2], "next");
+    assert!(recovery.iter().any(|argument| argument == "--full"));
+    let args = recovery
+        .iter()
+        .skip(1)
+        .map(|argument| argument.as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    let full = value(run(&root, &args, None));
+    let current = &full["next"]["current"];
+    let binding = current["binding"].as_str().unwrap();
+    assert_eq!(binding, handoff["binding"]);
+    assert_eq!(full["recipientHandoff"]["state"], "section_reads_required");
+    assert_eq!(full["effectiveAction"]["requiresDetail"], true);
+    let compact_output = run(
+        &root,
+        &["work", "next", work, "--json"]
+            .iter()
+            .map(|argument| (*argument).to_owned())
+            .collect::<Vec<_>>(),
+        None,
+    );
+    assert!(compact_output.stdout.len() <= 8192);
+    let compact = value(compact_output);
+    assert_eq!(
+        compact["recipientHandoff"]["state"],
+        "section_reads_required"
+    );
+    assert_eq!(compact["recipientHandoff"]["binding"], binding);
+    assert_eq!(
+        compact["recipientHandoff"]["recovery"]["command"],
+        Value::Array(recovery.clone())
+    );
+    assert_eq!(compact["effectiveAction"]["requiresDetail"], true);
+    let resumed = invoke(&root, &["work", "resume", "--json"]);
+    assert_eq!(resumed["status"], "resumed");
+    assert_eq!(resumed["work"], work);
+    assert_eq!(
+        resumed["recipientHandoff"]["state"],
+        "section_reads_required"
+    );
+    assert_eq!(
+        resumed["recipientHandoff"]["recovery"]["command"],
+        Value::Array(recovery.clone())
+    );
+    let action = invoke(
+        &root,
+        &["work", "detail", work, "--view", "action", "--json"],
+    );
+    assert_eq!(
+        action["recipientHandoff"]["state"],
+        "section_reads_required"
+    );
+    assert_eq!(action["effectiveAction"]["requiresDetail"], true);
+    let old_page = current["details"]["evidence"]["command"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .skip(1)
+        .map(|argument| argument.as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    let ledger = root.join(".exitbind/runs");
+    let snapshot = || {
+        let mut files = fs::read_dir(&ledger)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect::<Vec<_>>();
+        files.sort();
+        files
+            .into_iter()
+            .filter(|path| path.is_file())
+            .map(|path| (path.clone(), fs::read(path).unwrap()))
+            .collect::<Vec<_>>()
+    };
+    let before_reads = snapshot();
+    for name in ["assignment", "evidence", "recipient", "tasks"] {
+        let mut route = current["details"][name].clone();
+        let mut bytes = Vec::new();
+        let mut digest = Value::Null;
+        loop {
+            let command = route["command"].as_array().unwrap();
+            assert_eq!(command[0], env!("CARGO_BIN_EXE_exitbind"));
+            let argv = command
+                .iter()
+                .skip(1)
+                .map(|argument| argument.as_str().unwrap().to_owned())
+                .collect::<Vec<_>>();
+            let output = run(&root, &argv, None);
+            assert!(output.stdout.len() <= 64 * 1024);
+            let page = value(output);
+            assert_eq!(page["work"], work);
+            assert_eq!(page["section"], name);
+            assert_eq!(page["binding"], binding);
+            assert_eq!(page["offset"], bytes.len());
+            assert_eq!(page["pageComplete"], true);
+            if digest.is_null() {
+                digest = page["sectionSha256"].clone();
+            }
+            assert_eq!(page["sectionSha256"], digest);
+            let part = support::page_bytes(&page);
+            assert_eq!(page["bytes"], part.len());
+            bytes.extend(part);
+            if page["next"].is_null() {
+                assert_eq!(page["totalBytes"], bytes.len());
+                break;
+            }
+            route = page["next"].clone();
+        }
+        assert_eq!(digest, format!("{:x}", Sha256::digest(&bytes)));
+        let section: Value = serde_json::from_slice(&bytes).unwrap();
+        if name == "evidence" {
+            let artifact = &section["items"][0]["artifact"];
+            let expected_hex = scope
+                .as_bytes()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>();
+            assert_eq!(artifact["contentHex"], expected_hex);
+            assert_eq!(artifact["contentText"], scope);
+            assert_eq!(
+                artifact["sha256"],
+                format!("{:x}", Sha256::digest(scope.as_bytes()))
+            );
+        }
+    }
+    assert_eq!(snapshot(), before_reads);
+    let after = value(run(&root, &args, None));
+    assert_eq!(after["next"]["current"]["binding"], binding);
+    assert_eq!(after["recipientHandoff"]["state"], "section_reads_required");
+    let permit = &after["next"]["current"]["actionForm"]["beforeEditing"]["command"]["argv"];
+    let mut permit = permit
+        .as_array()
+        .unwrap()
+        .iter()
+        .skip(1)
+        .map(|argument| argument.as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    for argument in &mut permit {
+        if argument == "<OPERATION>" {
+            *argument = "Apply the recovered scope".into();
+        }
+    }
+    let allowed = value(run(&root, &permit, None));
+    assert_eq!(allowed["allowed"], true);
+    let next = invoke(&root, &["work", "next", work, "--full", "--json"]);
+    assert_ne!(next["next"]["current"]["binding"], binding);
+    let after_permit = snapshot();
+    assert!(!run(&root, &old_page, None).status.success());
+    assert_eq!(snapshot(), after_permit);
+    assert_eq!(next["recipientHandoff"]["state"], "section_reads_required");
+    assert!(next["next"]["current"]["actionForm"]["currentGrant"].is_object());
+    assert!(next["next"]["current"]["actionForm"]["choices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|choice| choice["label"] == "completed"));
+    fs::remove_dir_all(base).unwrap();
+}

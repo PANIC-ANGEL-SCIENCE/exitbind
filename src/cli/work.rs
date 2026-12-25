@@ -1418,6 +1418,23 @@ mod public_step_metadata_tests {
     }
 
     #[test]
+    fn grouped_navigation_counts_the_final_public_detail_at_the_bound() {
+        let loaded = scoped_loaded();
+        let mut detail = json!({"kind":"work_detail","compact":true,"complete":true,
+            "work":"w","binding":"b","recipientHandoff":{"state":"conditional_read"},
+            "actionForms":{"state":"pending_assignment","choices":[]},
+            "sections":{},"padding":""});
+        let limit = crate::work::readable::MAX_GROUPED_BYTES;
+        let base = serde_json::to_vec(&detail).unwrap().len();
+        detail["padding"] = json!("x".repeat(limit - base - 128));
+        assert!(serde_json::to_vec(&detail).unwrap().len() < limit);
+        assert!(!grouped_delivery_fits(&loaded, &detail));
+
+        detail["padding"] = json!("x".repeat(limit - base - 4096));
+        assert!(grouped_delivery_fits(&loaded, &detail));
+    }
+
+    #[test]
     fn complete_grouped_delivery_survives_an_unclassifiable_actor_projection() {
         let loaded = scoped_loaded();
         let profile = "Required worker profile";
@@ -1887,9 +1904,35 @@ fn block_missing_navigation(loaded: &config::Loaded, value: &mut Value) {
         return;
     };
     let role = role.to_owned();
-    if let Some(missing) = crate::work::recipient_handoff::missing_for_navigation(loaded, &work) {
-        crate::work::recipient_handoff::block_navigation(value, &role, missing);
+    let binding = value["current"]["binding"]
+        .as_str()
+        .or(value["next"]["current"]["binding"].as_str())
+        .unwrap_or_default()
+        .to_owned();
+    if let Some(missing) =
+        crate::work::recipient_handoff::navigation(loaded, &work, &binding, |detail| {
+            grouped_delivery_fits(loaded, detail)
+        })
+    {
+        crate::work::recipient_handoff::apply_navigation(value, &role, missing);
     }
+}
+
+/// Measure the same public grouped-detail projection used by the CLI,
+/// including its producer, preparation, context identities and full routes.
+fn grouped_delivery_fits(loaded: &config::Loaded, detail: &Value) -> bool {
+    let mut detail = detail.clone();
+    if let Some(checker) = detail
+        .pointer("/sections/assignment/checkPreparation")
+        .cloned()
+    {
+        detail["beginPreparation"] =
+            crate::project::readiness::work_preparation_from_checker(loaded, checker);
+    }
+    let detail = crate::producer::observed(detail);
+    bounded_step_json(loaded, &detail, false, None).is_ok_and(|value| {
+        value["kind"] == "work_detail" && value["transportCompletion"]["complete"] != false
+    })
 }
 
 /// Complete the known routes in an existing compact read without changing its
@@ -1897,6 +1940,39 @@ fn block_missing_navigation(loaded: &config::Loaded, value: &mut Value) {
 fn print_compact_read(loaded: &config::Loaded, value: &serde_json::Value) -> Result<(), String> {
     let mut value = crate::work::effective_action::attach(value);
     block_missing_navigation(loaded, &mut value);
+    if value["recipientHandoff"]["state"] == "section_reads_required" {
+        let handoff = value["recipientHandoff"].clone();
+        let route = json!({"route":"recipientHandoff.recovery","readOnly":true});
+        let continuation = value.get("continuation").cloned();
+        let mut compact = crate::work::compact::semantic_partial(&value, route, continuation)?;
+        compact["recipientHandoff"] = handoff;
+        if !compact["effectiveAction"].is_object() {
+            compact["effectiveAction"] = json!({"version":1,"exists":true,
+                "state":"requires_detail","requiresDetail":true,
+                "binding":compact["recipientHandoff"]["binding"],
+                "detail":{"route":"recipientHandoff.recovery"}});
+        }
+        for key in [
+            "history",
+            "presentation",
+            "next",
+            "current",
+            "selection",
+            "pauseRecord",
+            "continuation",
+        ] {
+            if compact_read_fits(&compact)? {
+                break;
+            }
+            if compact.as_object_mut().unwrap().remove(key).is_some() {
+                compact["omitted"].as_array_mut().unwrap().push(json!(key));
+            }
+        }
+        if !compact_read_fits(&compact)? {
+            return Err("current section recovery exceeds the compact response bound".into());
+        }
+        return print_json(&compact);
+    }
     crate::work::action_forms::public_permit_guidance(&mut value);
     crate::work::action_forms::public_fill_guidance(&mut value);
     let mut routes_complete = true;
@@ -2330,7 +2406,10 @@ fn bounded_step_json(
             "reason":"a complete route is unavailable"});
     }
     let mut projected_step = false;
-    if !forms_only && completed["kind"] != "work_detail" {
+    if !forms_only
+        && completed["kind"] != "work_detail"
+        && completed["recipientHandoff"]["state"] != "section_reads_required"
+    {
         let exact_scoped_compact = exact_scoped_compact_form(&completed);
         crate::work::action_forms::public_return_templates(&mut completed, &loaded.path);
         projected_step = project_public_step(loaded, &mut completed, exact_scoped_compact);

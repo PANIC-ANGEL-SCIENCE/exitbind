@@ -47,6 +47,10 @@ a match. A verified same-session delivery stays direct. Missing required materia
 remains explicit and uses the offered scoped recovery; an unavailable optional
 session Goal is not imported or treated as verified.
 
+For `section_reads_required`, follow the offered full-next recovery and verify
+all current required section pages before using the current forms. The route
+does not record a read or grant permission.
+
 When diagnostic navigation is needed, use `work detail WORK --view action --json`.
 Its navigation is bounded to 8 KiB, with separately bounded recipient guidance;
 it is incomplete and never review or acceptance evidence. Compact `work next`
