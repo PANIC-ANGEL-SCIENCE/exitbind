@@ -226,6 +226,10 @@ fn project_public_step(
             crate::work::readable::public_actor_context(&value["currentDelivery"], reuse_recipient)
         {
             value["currentDelivery"] = context;
+        } else if crate::work::recipient_handoff::verified_complete(&value["currentDelivery"]) {
+            // Keep the validated grouped delivery when only the smaller actor
+            // serializer cannot represent it. The ordinary response bound
+            // below still governs whether the whole delivery can be emitted.
         } else {
             let reason = value["recipientHandoff"]["missing"]
                 .as_str()
@@ -1411,6 +1415,48 @@ mod public_step_metadata_tests {
             project_id: None,
             source: String::new(),
         }
+    }
+
+    #[test]
+    fn complete_grouped_delivery_survives_an_unclassifiable_actor_projection() {
+        let loaded = scoped_loaded();
+        let profile = "Required worker profile";
+        let mut detail = json!({"kind":"work_detail","complete":true,"work":"w","binding":"b",
+            "recipient":{"actor":"worker","agent":"worker","nativeName":"worker","role":"worker","assignment":"a"},
+            "recipientContext":{"available":true,"complete":true,"agent":"worker","role":"worker","nativeName":"worker",
+                "profile":{"complete":true,"content":profile,"bytes":profile.len(),"sha256":crate::evidence::hash::text(profile)},
+                "rules":[],"productContext":{"path":"kept as part of complete grouped delivery"}},
+            "sections":{"assignment":{"assignment":{"basisSha256":null,"context":{"subject":{"sha256":"subject"},"evidence":[]}},
+                "residual":{"snapshot":{"headEventSha256":"head","inputsSha256":"inputs"}}},
+                "evidence":{"complete":true,"items":[]},"tasks":{"overall":"not_requested"}},
+            "actionForms":{"state":"pending_assignment","assignment":"a","binding":"b","choices":[]}});
+        crate::work::recipient_handoff::decorate(&loaded, &mut detail);
+        assert_eq!(detail["recipientHandoff"]["state"], "conditional_read");
+        assert!(crate::work::readable::public_actor_context(&detail, false).is_none());
+        let mut value = json!({"work":"w","effect":"recorded",
+            "current":{"binding":"b","action":"spawn","recipient":detail["recipient"]},
+            "currentDelivery":detail,
+            "actionForms":{"state":"pending_assignment","assignment":"a","binding":"b","choices":[]},
+            "effectiveAction":{"exists":true,"kind":"spawn","binding":"b","requiresDetail":false,"choices":[]}});
+        assert!(project_public_step(&loaded, &mut value, None));
+        assert_eq!(value["currentDelivery"]["kind"], "work_detail");
+        assert_eq!(
+            value["currentDelivery"]["recipientContext"]["profile"]["content"],
+            profile
+        );
+        assert_eq!(value["effectiveAction"]["requiresDetail"], false);
+
+        let mut incomplete = value["currentDelivery"].clone();
+        incomplete["complete"] = json!(false);
+        assert!(!crate::work::recipient_handoff::verified_complete(
+            &incomplete
+        ));
+        let mut unreadable = value["currentDelivery"].clone();
+        unreadable["sections"]["evidence"]["items"] =
+            json!([{"artifact":{"readable":false,"complete":false}}]);
+        assert!(!crate::work::recipient_handoff::verified_complete(
+            &unreadable
+        ));
     }
 
     #[test]

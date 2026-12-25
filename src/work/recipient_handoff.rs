@@ -63,6 +63,7 @@ fn instructions_complete(detail: &Value) -> bool {
 
 fn identity(detail: &Value, optional: bool) -> Option<String> {
     if !eligible(detail)
+        || !super::readable::evidence_complete(&detail["sections"]["evidence"])
         || !instructions_complete(detail)
         || detail["projectGoalProgress"]["state"] == "unavailable"
         || optional != optional_goal(detail)
@@ -88,6 +89,13 @@ fn identity(detail: &Value, optional: bool) -> Option<String> {
         "evidenceContentSha256":content["evidenceContentSha256"],
         "requiredGoal":required_goal,"projectGoalProgress":detail.get("projectGoalProgress")});
     Some(hash::value(&facts))
+}
+
+/// The complete grouped delivery can be retained even if a smaller public
+/// actor projection cannot classify it. This is still a content check, not a
+/// read receipt or host permission.
+pub(crate) fn verified_complete(detail: &Value) -> bool {
+    identity(detail, optional_goal(detail)).is_some()
 }
 
 fn task_digest(detail: &Value) -> Option<String> {
