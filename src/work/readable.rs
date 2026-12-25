@@ -146,8 +146,7 @@ fn fits_grouped(value: &Value) -> Result<bool, String> {
     Ok(serde_json::to_vec(value)
         .map_err(|error| error.to_string())?
         .len()
-        + 1
-        <= MAX_GROUPED_BYTES)
+        < MAX_GROUPED_BYTES)
 }
 
 /// Comparable identities for current instructions and evidence. Ledger
