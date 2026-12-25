@@ -734,10 +734,11 @@ fn marked_source_guard_revocation_and_profile_changes_keep_the_work_readable() {
             diagnostic(&outdated)
         );
         let detail = f.ok(&["work", "detail", &a, "--json"]);
-        // Advisory changes never invalidate the Work or its current action.
+        // The Work remains readable even when a selected context is invalidated.
         assert_eq!(detail["valid"], true, "{change}: {detail}");
-        assert!(
-            !detail["effectiveAction"]["kind"].is_null(),
+        assert_eq!(detail["complete"], true, "{change}: {detail}");
+        assert_eq!(
+            detail["sections"]["evidence"]["complete"], true,
             "{change}: {detail}"
         );
         assert!(
@@ -751,6 +752,35 @@ fn marked_source_guard_revocation_and_profile_changes_keep_the_work_readable() {
             );
             assert_eq!(detail["recipientHandoff"]["state"], "conditional_read");
             assert!(detail["actionForms"]["beforeEditing"].is_object());
+            assert_eq!(detail["effectiveAction"]["state"], "action");
+            assert_eq!(detail["effectiveAction"]["kind"], "spawn");
+            assert!(detail["actionForms"]["choices"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|choice| choice["label"] == "completed"));
+        } else {
+            assert_eq!(detail["recipientContext"]["available"], false);
+            assert_eq!(
+                detail["recipientContext"]["reason"],
+                "contextual_memory_selection_changed"
+            );
+            assert_eq!(
+                detail["recipientHandoff"]["state"],
+                "required_context_missing"
+            );
+            assert_eq!(detail["actionForms"]["state"], "required_context_missing");
+            assert!(detail["actionForms"]["beforeEditing"].is_null());
+            assert!(detail["actionForms"]["currentGrant"].is_null());
+            assert!(detail["actionForms"]["nextRequest"].is_null());
+            assert!(detail["actionForms"]["productManaged"].is_null());
+            assert!(detail["actionForms"]["fillRoute"].is_null());
+            let choices = detail["actionForms"]["choices"].as_array().unwrap();
+            assert_eq!(choices.len(), 1);
+            assert_eq!(choices[0]["label"], "blocked");
+            assert_eq!(detail["effectiveAction"]["state"], "blocked");
+            assert_eq!(detail["effectiveAction"]["exists"], false);
+            assert!(detail["effectiveAction"]["kind"].is_null());
         }
     }
 }
