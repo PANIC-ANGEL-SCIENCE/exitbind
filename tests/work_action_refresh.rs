@@ -586,6 +586,7 @@ fn recoverable_grouped_overflow_keeps_current_forms_conditional_on_section_reads
     let handoff = &scoped["recipientHandoff"];
     assert_eq!(handoff["state"], "section_reads_required", "{scoped}");
     assert_eq!(scoped["effectiveAction"]["requiresDetail"], true);
+    assert_eq!(scoped["effectiveAction"]["state"], "action");
     assert!(handoff["meaning"]
         .as_str()
         .unwrap()
@@ -605,6 +606,9 @@ fn recoverable_grouped_overflow_keeps_current_forms_conditional_on_section_reads
     assert_eq!(binding, handoff["binding"]);
     assert_eq!(full["recipientHandoff"]["state"], "section_reads_required");
     assert_eq!(full["effectiveAction"]["requiresDetail"], true);
+    assert_eq!(full["effectiveAction"]["state"], "action");
+    assert_eq!(full["effectiveAction"]["kind"], "spawn");
+    assert_eq!(full["effectiveAction"]["actorAction"], "host");
     let compact_output = run(
         &root,
         &["work", "next", work, "--json"]
@@ -625,6 +629,10 @@ fn recoverable_grouped_overflow_keeps_current_forms_conditional_on_section_reads
         Value::Array(recovery.clone())
     );
     assert_eq!(compact["effectiveAction"]["requiresDetail"], true);
+    assert_eq!(compact["effectiveAction"]["state"], "action");
+    assert_eq!(compact["effectiveAction"]["kind"], "spawn");
+    assert_eq!(compact["effectiveAction"]["actorAction"], "host");
+    assert!(compact["effectiveAction"]["source"].is_object());
     let resumed = invoke(&root, &["work", "resume", "--json"]);
     assert_eq!(resumed["status"], "resumed");
     assert_eq!(resumed["work"], work);
@@ -645,6 +653,7 @@ fn recoverable_grouped_overflow_keeps_current_forms_conditional_on_section_reads
         "section_reads_required"
     );
     assert_eq!(action["effectiveAction"]["requiresDetail"], true);
+    assert_eq!(action["effectiveAction"]["state"], "action");
     let old_page = current["details"]["evidence"]["command"]
         .as_array()
         .unwrap()
@@ -665,56 +674,60 @@ fn recoverable_grouped_overflow_keeps_current_forms_conditional_on_section_reads
             .map(|path| (path.clone(), fs::read(path).unwrap()))
             .collect::<Vec<_>>()
     };
+    let read_sections = |current: &Value| {
+        let binding = current["binding"].as_str().unwrap();
+        for name in ["assignment", "evidence", "recipient", "tasks"] {
+            let mut route = current["details"][name].clone();
+            let mut bytes = Vec::new();
+            let mut digest = Value::Null;
+            loop {
+                let command = route["command"].as_array().unwrap();
+                assert_eq!(command[0], env!("CARGO_BIN_EXE_exitbind"));
+                let argv = command
+                    .iter()
+                    .skip(1)
+                    .map(|argument| argument.as_str().unwrap().to_owned())
+                    .collect::<Vec<_>>();
+                let output = run(&root, &argv, None);
+                assert!(output.stdout.len() <= 64 * 1024);
+                let page = value(output);
+                assert_eq!(page["work"], work);
+                assert_eq!(page["section"], name);
+                assert_eq!(page["binding"], binding);
+                assert_eq!(page["offset"], bytes.len());
+                assert_eq!(page["pageComplete"], true);
+                if digest.is_null() {
+                    digest = page["sectionSha256"].clone();
+                }
+                assert_eq!(page["sectionSha256"], digest);
+                let part = support::page_bytes(&page);
+                assert_eq!(page["bytes"], part.len());
+                bytes.extend(part);
+                if page["next"].is_null() {
+                    assert_eq!(page["totalBytes"], bytes.len());
+                    break;
+                }
+                route = page["next"].clone();
+            }
+            assert_eq!(digest, format!("{:x}", Sha256::digest(&bytes)));
+            let section: Value = serde_json::from_slice(&bytes).unwrap();
+            if name == "evidence" {
+                let artifact = &section["items"][0]["artifact"];
+                let mut expected_hex = String::with_capacity(scope.len() * 2);
+                for byte in scope.as_bytes() {
+                    write!(&mut expected_hex, "{byte:02x}").unwrap();
+                }
+                assert_eq!(artifact["contentHex"], expected_hex);
+                assert_eq!(artifact["contentText"], scope);
+                assert_eq!(
+                    artifact["sha256"],
+                    format!("{:x}", Sha256::digest(scope.as_bytes()))
+                );
+            }
+        }
+    };
     let before_reads = snapshot();
-    for name in ["assignment", "evidence", "recipient", "tasks"] {
-        let mut route = current["details"][name].clone();
-        let mut bytes = Vec::new();
-        let mut digest = Value::Null;
-        loop {
-            let command = route["command"].as_array().unwrap();
-            assert_eq!(command[0], env!("CARGO_BIN_EXE_exitbind"));
-            let argv = command
-                .iter()
-                .skip(1)
-                .map(|argument| argument.as_str().unwrap().to_owned())
-                .collect::<Vec<_>>();
-            let output = run(&root, &argv, None);
-            assert!(output.stdout.len() <= 64 * 1024);
-            let page = value(output);
-            assert_eq!(page["work"], work);
-            assert_eq!(page["section"], name);
-            assert_eq!(page["binding"], binding);
-            assert_eq!(page["offset"], bytes.len());
-            assert_eq!(page["pageComplete"], true);
-            if digest.is_null() {
-                digest = page["sectionSha256"].clone();
-            }
-            assert_eq!(page["sectionSha256"], digest);
-            let part = support::page_bytes(&page);
-            assert_eq!(page["bytes"], part.len());
-            bytes.extend(part);
-            if page["next"].is_null() {
-                assert_eq!(page["totalBytes"], bytes.len());
-                break;
-            }
-            route = page["next"].clone();
-        }
-        assert_eq!(digest, format!("{:x}", Sha256::digest(&bytes)));
-        let section: Value = serde_json::from_slice(&bytes).unwrap();
-        if name == "evidence" {
-            let artifact = &section["items"][0]["artifact"];
-            let mut expected_hex = String::with_capacity(scope.len() * 2);
-            for byte in scope.as_bytes() {
-                write!(&mut expected_hex, "{byte:02x}").unwrap();
-            }
-            assert_eq!(artifact["contentHex"], expected_hex);
-            assert_eq!(artifact["contentText"], scope);
-            assert_eq!(
-                artifact["sha256"],
-                format!("{:x}", Sha256::digest(scope.as_bytes()))
-            );
-        }
-    }
+    read_sections(current);
     assert_eq!(snapshot(), before_reads);
     let after = value(run(&root, &args, None));
     assert_eq!(after["next"]["current"]["binding"], binding);
@@ -741,10 +754,35 @@ fn recoverable_grouped_overflow_keeps_current_forms_conditional_on_section_reads
     assert_eq!(snapshot(), after_permit);
     assert_eq!(next["recipientHandoff"]["state"], "section_reads_required");
     assert!(next["next"]["current"]["actionForm"]["currentGrant"].is_object());
-    assert!(next["next"]["current"]["actionForm"]["choices"]
+    let choices = next["next"]["current"]["actionForm"]["choices"]
         .as_array()
-        .unwrap()
+        .unwrap();
+    let completed = choices
         .iter()
-        .any(|choice| choice["label"] == "completed"));
+        .find(|choice| choice["label"] == "completed")
+        .unwrap();
+    let command = completed["command"]["argv"].as_array().unwrap();
+    assert!(command
+        .iter()
+        .any(|argument| argument == "--current-binding"));
+    assert!(command
+        .iter()
+        .any(|argument| argument == &next["next"]["current"]["binding"]));
+    let mut returned = command
+        .iter()
+        .skip(1)
+        .map(|argument| argument.as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    for argument in &mut returned {
+        if argument == "<REASON>" {
+            *argument = "Completed the recovered assignment".into();
+        }
+    }
+    let before_return_reads = snapshot();
+    read_sections(&next["next"]["current"]);
+    assert_eq!(snapshot(), before_return_reads);
+    let result = value(run(&root, &returned, Some("The recovered result.")));
+    assert_eq!(result["outcome"], "completed");
+    assert_eq!(result["effect"], "recorded");
     fs::remove_dir_all(base).unwrap();
 }

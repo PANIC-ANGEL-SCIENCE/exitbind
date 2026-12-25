@@ -342,7 +342,6 @@ pub(crate) fn apply_navigation(value: &mut Value, role: &str, missing: Value) {
                     forms["beforeEditing"]["requiresDetail"] = json!(true);
                 }
                 if pointer == "/effectiveAction" {
-                    forms["state"] = json!("requires_detail");
                     forms["detail"] = json!({"route":"recipientHandoff.recovery",
                         "summary":"Read and verify the required current section pages before using forms."});
                 } else if pointer != "/actionForms" {

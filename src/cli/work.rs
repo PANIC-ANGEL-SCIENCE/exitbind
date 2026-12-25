@@ -1857,6 +1857,19 @@ fn print_active_read_json(
 ) -> Result<(), String> {
     let mut value = crate::work::effective_action::attach(value);
     block_missing_navigation(loaded, &mut value);
+    if value["recipientHandoff"]["state"] == "section_reads_required" {
+        let next = value["next"].clone();
+        if let (Some(work), Some(binding), Some(role)) = (
+            value["work"].as_str(),
+            next["current"]["binding"].as_str(),
+            next["role"].as_str(),
+        ) {
+            let forms = crate::work::action_forms::full(loaded, work, &next, binding);
+            value["next"]["current"]["actionForm"] = forms;
+            let handoff = value["recipientHandoff"].clone();
+            crate::work::recipient_handoff::apply_navigation(&mut value, role, handoff);
+        }
+    }
     crate::work::readable::public_delivery(&mut value);
     crate::work::action_forms::public_permit_guidance(&mut value);
     crate::work::action_forms::public_fill_guidance(&mut value);
@@ -1947,9 +1960,11 @@ fn print_compact_read(loaded: &config::Loaded, value: &serde_json::Value) -> Res
         let mut compact = crate::work::compact::semantic_partial(&value, route, continuation)?;
         compact["recipientHandoff"] = handoff;
         if !compact["effectiveAction"].is_object() {
-            compact["effectiveAction"] = json!({"version":1,"exists":true,
-                "state":"requires_detail","requiresDetail":true,
-                "binding":compact["recipientHandoff"]["binding"],
+            let action = &value["effectiveAction"];
+            compact["effectiveAction"] = json!({"version":action["version"],
+                "exists":action["exists"],"state":action["state"],"kind":action["kind"],
+                "actorAction":action["actorAction"],"binding":action["binding"],
+                "source":action["source"],"requiresDetail":true,
                 "detail":{"route":"recipientHandoff.recovery"}});
         }
         for key in [
