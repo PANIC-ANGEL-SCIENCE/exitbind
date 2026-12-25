@@ -209,16 +209,55 @@ pub(crate) fn durable_standalone_scope(
     work: &str,
     access: Access,
 ) -> Result<bool, String> {
+    Ok(matches!(
+        durable_scope(loaded, work, access)?,
+        DurableScope::Standalone
+    ))
+}
+
+enum DurableScope {
+    None,
+    Standalone,
+    WorkOnly,
+}
+
+fn durable_scope(
+    loaded: &crate::config::Loaded,
+    work: &str,
+    access: Access,
+) -> Result<DurableScope, String> {
     let ledger = crate::work::resolve(loaded, work)?;
     let (_, events, _) = crate::run::ledger::load(loaded, &ledger)?;
-    let Some(marker) = events
-        .first()
-        .and_then(|start| start.get("checkReplacement"))
-    else {
-        return Ok(false);
+    let start = events.first().ok_or("Work start is unavailable")?;
+    if let Some(marker) = start.get("quarantineVerification") {
+        if crate::run::quarantine::association_mode(marker)?
+            == crate::run::quarantine::AssociationMode::WorkOnly
+        {
+            // Loading the ledger validates both the marked start and the
+            // durable reservation of that exact one-shot verification.
+            if start["configSha256"] != crate::evidence::hash::text(&loaded.source)
+                || companion(loaded, work)?.is_some()
+                || read_private_companion(
+                    loaded,
+                    work,
+                    ".named-goal-scope.json",
+                    "named Goal scope companion",
+                    "named_goal_scope",
+                    1,
+                    &["scope", "goalId", "projectIdentitySha256"],
+                )?
+                .is_some()
+            {
+                return Err("work-only verification has conflicting scope or configuration".into());
+            }
+            return Ok(DurableScope::WorkOnly);
+        }
+    }
+    let Some(marker) = start.get("checkReplacement") else {
+        return Ok(DurableScope::None);
     };
     if marker["protocol"].as_u64() != Some(2) {
-        return Ok(false);
+        return Ok(DurableScope::None);
     }
     // RunSnapshot validates the claimed predecessor/start pair, not just the
     // marker's shape, before the marker affects association resolution.
@@ -244,7 +283,7 @@ pub(crate) fn durable_standalone_scope(
     {
         return Err("the standalone successor's caller or Goal owner changed".into());
     }
-    Ok(true)
+    Ok(DurableScope::Standalone)
 }
 
 /// Resolve an optional native-session context without making malformed or
@@ -282,9 +321,11 @@ fn context_for_work_with_access(
     work: &str,
     access: Access,
 ) -> super::WorkContextResolution {
-    match durable_standalone_scope(loaded, work, access) {
-        Ok(true) => return resolution(WorkContext::NotRequested, None),
-        Ok(false) => {}
+    match durable_scope(loaded, work, access) {
+        Ok(DurableScope::Standalone | DurableScope::WorkOnly) => {
+            return resolution(WorkContext::NotRequested, None)
+        }
+        Ok(DurableScope::None) => {}
         Err(_) => return resolution(WorkContext::Invalid, None),
     }
     let value = match companion(loaded, work) {

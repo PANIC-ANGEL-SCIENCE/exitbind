@@ -1114,6 +1114,212 @@ fn work_only_never_changes_an_existing_goal_or_supplies_goal_relief() {
 }
 
 #[cfg(target_os = "linux")]
+fn delivered_return(response: &Value, outcome: &str) -> Vec<String> {
+    let action = &response["effectiveAction"];
+    let form = action["choices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|choice| {
+            choice["label"] == outcome
+                || choice["outcomes"]
+                    .as_array()
+                    .is_some_and(|outcomes| outcomes.iter().any(|item| item == outcome))
+        })
+        .expect("the requested outcome is offered");
+    let argv: Vec<String> = form["command"]["argv"]
+        .as_array()
+        .expect("the offered return has complete argv")
+        .iter()
+        .map(|value| match value.as_str().unwrap() {
+            "<OUTCOME>" => outcome.to_owned(),
+            "<REASON>" => "Controlled verification result".to_owned(),
+            arg => arg.to_owned(),
+        })
+        .collect();
+    assert!(argv
+        .iter()
+        .any(|arg| arg == action["binding"].as_str().unwrap()));
+    let assignment = action["assignment"]
+        .as_str()
+        .or_else(|| response["actionForms"]["assignment"].as_str())
+        .expect("the action identifies its recipient assignment");
+    assert!(argv.iter().any(|arg| arg == assignment));
+    assert!(argv.iter().all(|arg| !arg.starts_with('<')));
+    argv
+}
+
+#[cfg(target_os = "linux")]
+fn conflicting_recipient(c: &Case, argv: &[String], role: &str, body: &[u8]) -> Output {
+    let mut command = support::git_topology::command(&argv[0]);
+    command
+        .current_dir(&c.f.root)
+        .args(&argv[1..])
+        .env("CODEX_THREAD_ID", format!("fresh-{role}-thread"))
+        .env("CODEX_SESSION_ID", "unrelated-outer-session")
+        .env(
+            "EXITBIND_SESSION_GOALS_DIR",
+            c.f.root.join(".exitbind/native-goals"),
+        )
+        .env("EXITBIND_NO_UPDATE_CHECK", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    if let Err(error) = child.stdin.take().unwrap().write_all(body) {
+        assert_eq!(error.kind(), std::io::ErrorKind::BrokenPipe, "{error}");
+    }
+    child.wait_with_output().unwrap()
+}
+
+#[cfg(target_os = "linux")]
+fn conflicting_next(c: &Case, work: &str) -> Output {
+    let argv = [
+        env!("CARGO_BIN_EXE_exitbind"),
+        "work",
+        "next",
+        work,
+        "--full",
+        "--config",
+        "exitbind.json",
+    ]
+    .iter()
+    .map(|arg| (*arg).to_owned())
+    .collect::<Vec<_>>();
+    conflicting_recipient(c, &argv, "reader", b"")
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn reserved_work_only_forms_work_in_fresh_conflicting_recipient_sessions() {
+    let c = Case::build_with_context(true, false, "exec sh checker.sh", false, true, true);
+    c.accept_feature();
+    let journal = find_named_file(
+        &c.f.root.join(".exitbind/native-goals"),
+        "session-goal.jsonl",
+    )
+    .expect("native Goal journal");
+    let goal_bytes = fs::read(&journal).unwrap();
+    let preview = c.preview_work_only(REQUEST);
+    assert!(preview.status.success(), "{preview:?}");
+    let applied = c.apply(&value(&preview));
+    assert!(applied.status.success(), "{applied:?}");
+    let work = value(&applied)["work"].as_str().unwrap().to_owned();
+
+    let lead_detail = c.f.ok(&["work", "detail", &work, "--json"], b"");
+    let stale_lead_form = delivered_return(&lead_detail, "scoped");
+    let lead = c.f.next(&work);
+    c.f.give(&work, &lead, "scoped");
+    let worker = c.f.ok(&["work", "detail", &work, "--json"], b"");
+    assert_eq!(worker["recipient"]["role"], "worker");
+    assert_eq!(worker["complete"], true);
+    assert_eq!(worker["recipientContext"]["available"], true);
+    assert_eq!(worker["sections"]["evidence"]["complete"], true);
+    let worker_form = delivered_return(&worker, "completed");
+    let before = fs::read(c.f.ledger(&work)).unwrap();
+    let stale = conflicting_recipient(&c, &stale_lead_form, "worker", b"stale scope");
+    assert!(!stale.status.success(), "{stale:?}");
+    assert_eq!(fs::read(c.f.ledger(&work)).unwrap(), before);
+
+    let reservation = assert_reservation_writer_bounds(&c.f, &work, 3);
+    let held = reservation.with_extension("held");
+    fs::rename(&reservation, &held).unwrap();
+    let missing = conflicting_next(&c, &work);
+    assert!(!missing.status.success(), "{missing:?}");
+    fs::rename(&held, &reservation).unwrap();
+
+    let companion = c.f.root.join(format!(
+        ".exitbind/runs/work-{}.named-goal-scope.json",
+        work.strip_prefix("smw_").unwrap()
+    ));
+    fs::write(&companion, b"{}\n").unwrap();
+    let conflicting_scope = conflicting_next(&c, &work);
+    if conflicting_scope.status.success() {
+        assert_eq!(
+            value(&conflicting_scope)["next"]["blocker"]["code"],
+            "native_selector_conflict"
+        );
+    }
+    fs::remove_file(companion).unwrap();
+    assert_eq!(fs::read(c.f.ledger(&work)).unwrap(), before);
+
+    let returned = conflicting_recipient(&c, &worker_form, "worker", FROZEN);
+    assert!(returned.status.success(), "{returned:?}");
+    assert_eq!(value(&returned)["effect"], "recorded");
+    let events = c.f.events(&work);
+    let workers: Vec<_> = events
+        .iter()
+        .filter(|event| event["action"] == "submit" && event["role"] == "worker")
+        .collect();
+    assert_eq!(workers.len(), 1);
+    assert_eq!(
+        workers[0]["quarantineVerificationAck"]["associationMode"],
+        "work_only"
+    );
+
+    c.f.ok(&["work", "check", &work, "--timeout-ms", "2000"], b"");
+    let reviewer = c.f.ok(&["work", "detail", &work, "--json"], b"");
+    assert_eq!(reviewer["recipient"]["role"], "reviewer");
+    assert_eq!(reviewer["complete"], true);
+    assert!(reviewer["sections"]["evidence"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| item["kind"] == "check" && item["status"] == "passed"));
+    let reviewer_form = delivered_return(&reviewer, "approved");
+    let review = conflicting_recipient(&c, &reviewer_form, "reviewer", b"Reviewed frozen evidence");
+    assert!(review.status.success(), "{review:?}");
+    assert_eq!(value(&review)["effect"], "recorded");
+    let lead = c.f.next(&work);
+    c.f.give(&work, &lead, "accepted");
+    assert_eq!(c.f.next(&work)["status"], "accepted");
+    let events = c.f.events(&work);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event["action"] == "check")
+            .count(),
+        1
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| event["action"] == "submit" && event["role"] == "reviewer")
+            .count(),
+        1
+    );
+    assert_eq!(fs::read(c.f.ledger(&c.old)).unwrap(), c.old_bytes);
+    assert_eq!(fs::read(journal).unwrap(), goal_bytes);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn goal_bound_quarantine_still_refuses_a_conflicting_recipient() {
+    let c = Case::new();
+    c.accept_feature();
+    let preview = c.preview(REQUEST);
+    assert!(preview.status.success(), "{preview:?}");
+    let applied = c.apply(&value(&preview));
+    assert!(applied.status.success(), "{applied:?}");
+    let work = value(&applied)["work"].as_str().unwrap().to_owned();
+    let lead = c.f.next(&work);
+    c.f.give(&work, &lead, "scoped");
+    let worker = c.f.ok(&["work", "detail", &work, "--json"], b"");
+    let worker_form = delivered_return(&worker, "completed");
+    let before = fs::read(c.f.ledger(&work)).unwrap();
+    let refused = conflicting_recipient(&c, &worker_form, "worker", FROZEN);
+    assert!(!refused.status.success(), "{refused:?}");
+    let next = conflicting_next(&c, &work);
+    assert!(next.status.success(), "{next:?}");
+    assert_eq!(
+        value(&next)["next"]["blocker"]["code"],
+        "native_selector_conflict"
+    );
+    assert_eq!(fs::read(c.f.ledger(&work)).unwrap(), before);
+    assert_eq!(fs::read(c.f.ledger(&c.old)).unwrap(), c.old_bytes);
+}
+
+#[cfg(target_os = "linux")]
 fn exercise_work_only(c: Case, has_goal: bool) {
     assert!(
         !c.preview_work_only(REQUEST).status.success(),
