@@ -107,17 +107,16 @@ fn assemble_after_reads(
     super::details::ensure_current_config(loaded)?;
     let fresh_snapshot = RunSnapshot::capture(loaded, &super::resolve(loaded, work)?)?;
     let fresh = super::next_from(loaded, work, &fresh_snapshot)?;
-    if super::details::binding(loaded, work, &fresh_snapshot, &fresh)? != binding
-        || fresh_snapshot.current_input_sha256() != snapshot.current_input_sha256()
-    {
-        let route = crate::emitted::refresh(work, &loaded.path);
-        return Err(format!("work detail changed during expansion; {route}"));
-    }
-    if recipient_context::read(loaded, &fresh)? != recipient {
+    let same_binding = super::details::binding(loaded, work, &fresh_snapshot, &fresh)? == binding;
+    if same_binding && recipient_context::read(loaded, &fresh)? != recipient {
         return Err(
             "recipient instructions changed during work detail; refresh the current assignment"
                 .into(),
         );
+    }
+    if !same_binding || fresh_snapshot.current_input_sha256() != snapshot.current_input_sha256() {
+        let route = crate::emitted::refresh(work, &loaded.path);
+        return Err(format!("work detail changed during expansion; {route}"));
     }
     response(
         loaded, work, &binding, &canonical, sections, recipient, snapshot,
