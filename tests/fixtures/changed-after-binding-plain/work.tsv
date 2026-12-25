@@ -58,6 +58,7 @@ Transient	src/work/quarantine.rs	verification artifact changed while reading
 RoutedInText	src/work/readable.rs	work detail reference is stale, revoked or belongs to another project/Work/recipient; {route}
 RoutedInText	src/work/return_result_impl.rs	current action form binding is stale; {route} and follow current.details.grouped
 Transient	src/work/recipient_context.rs	recipient profile changed or exceeds the complete section bound
+NotARefusal	src/work/recipient_handoff.rs	Follow the current full-next route. Stop if its Work or binding differs from this handoff. Read every assignment, evidence, recipient and applicable task section page and verify its binding, offsets, lengths and hashes before using current forms. This guidance records no read or permission.
 NotARefusal	src/work/start_delivery.rs	configuration changed
 Transient	src/work/start_delivery.rs	configuration changed during delivery
 # An unresolved observation blocks this action; the preceding unrelated hash comparison is not its cause.

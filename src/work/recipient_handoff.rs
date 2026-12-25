@@ -32,6 +32,28 @@ fn tasks_visible(detail: &Value) -> bool {
     )
 }
 
+fn required_guidance_incomplete(guidance: &Value) -> bool {
+    // Memory item IDs are SHA-256 digests. Phase guidance uses `phase:` IDs,
+    // and an unrecognized omission remains required until it can be read.
+    // The unmodified guidance still participates in the recipient identity.
+    let mut required = guidance.clone();
+    if let Some(overflow) = required.get_mut("overflow").and_then(Value::as_array_mut) {
+        overflow.retain(|item| {
+            item["reference"]["kind"] == "phase_guidance"
+                || !item["reference"]["itemId"]
+                    .as_str()
+                    .is_some_and(valid_digest)
+        });
+    }
+    if let Some(unavailable) = required
+        .get_mut("unavailable")
+        .and_then(Value::as_array_mut)
+    {
+        unavailable.retain(|item| !item["itemId"].as_str().is_some_and(valid_digest));
+    }
+    super::readable::incomplete_instruction_material(&required)
+}
+
 fn instructions_complete(detail: &Value) -> bool {
     let recipient = &detail["recipientContext"];
     if recipient["available"] != true
@@ -45,8 +67,13 @@ fn instructions_complete(detail: &Value) -> bool {
     {
         return false;
     }
+    if recipient
+        .get("guidance")
+        .is_some_and(required_guidance_incomplete)
+    {
+        return false;
+    }
     for field in [
-        "guidance",
         "architectureContract",
         "capabilities",
         "projectLessons",
@@ -382,4 +409,38 @@ pub(crate) fn apply_navigation(value: &mut Value, role: &str, missing: Value) {
         action["blocker"] = json!({"code":"required_context_missing","detail":missing["missing"]});
     }
     value["recipientHandoff"] = missing;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn optional_memory_omissions_preserve_required_guidance_checks() {
+        let memory = "a".repeat(64);
+        let mut guidance = json!({
+            "items": [],
+            "overflow": [{"reference": {"itemId": memory}}],
+            "unavailable": [{"itemId": "b".repeat(64)}]
+        });
+        assert!(!required_guidance_incomplete(&guidance));
+
+        guidance["overflow"][0]["reference"]["kind"] = json!("phase_guidance");
+        assert!(required_guidance_incomplete(&guidance));
+        guidance["overflow"][0]["reference"]
+            .as_object_mut()
+            .unwrap()
+            .remove("kind");
+        guidance["overflow"][0]["reference"]["itemId"] = json!("phase:implementation");
+        assert!(required_guidance_incomplete(&guidance));
+        guidance["overflow"] = json!([]);
+        guidance["unavailable"][0]["itemId"] = json!("phase:implementation");
+        assert!(required_guidance_incomplete(&guidance));
+        guidance["unavailable"][0]["itemId"] = json!("unknown");
+        assert!(required_guidance_incomplete(&guidance));
+
+        guidance["unavailable"] = json!([]);
+        guidance["items"] = json!([{"content": null, "sha256": "incomplete"}]);
+        assert!(required_guidance_incomplete(&guidance));
+    }
 }

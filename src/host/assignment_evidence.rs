@@ -126,11 +126,7 @@ fn guarded_handoff_route(loaded: &Loaded, work: &str, context: &Value) -> Option
     if detail["recipientHandoff"]["state"] != "conditional_read" {
         return None;
     }
-    let command = &detail["recipientHandoff"]["command"];
-    if command["sameConfigRequired"] != false || command["sameExecutableRequired"] != false {
-        return None;
-    }
-    exact_argv(loaded, command["argv"].as_array()?)
+    exact_argv(loaded, detail["recipientHandoff"]["command"].clone())
 }
 
 fn preview_indices(entries: &[Value]) -> Vec<usize> {
@@ -180,14 +176,18 @@ fn read_route_line(loaded: &Loaded, work: &str, reference: &Value, label: &str) 
 }
 
 fn exact_route(loaded: &Loaded, route: crate::emitted::Route) -> Option<String> {
-    let route = crate::work::compact::continuation_route(&loaded.path, route);
+    let route = route
+        .config(&loaded.path)
+        .within(crate::work::compact::CONTINUATION_ARGV_BYTES)
+        .argv_json();
+    exact_argv(loaded, route)
+}
+
+fn exact_argv(loaded: &Loaded, mut route: Value) -> Option<String> {
     if route["sameConfigRequired"] != false || route["sameExecutableRequired"] != false {
         return None;
     }
-    exact_argv(loaded, route["command"].as_array()?)
-}
-
-fn exact_argv(loaded: &Loaded, argv: &[Value]) -> Option<String> {
+    let argv = route["argv"].as_array()?;
     let executable = argv.first()?.as_str()?;
     if !Path::new(executable).is_absolute() {
         return None;
@@ -200,7 +200,9 @@ fn exact_argv(loaded: &Loaded, argv: &[Value]) -> Option<String> {
         return None;
     }
     let cwd = loaded.product_root.to_str()?;
-    let mut invocation = json!({"argv": argv, "cwd": cwd});
+    let invocation = route.as_object_mut()?;
+    invocation.retain(|key, _| key == "argv");
+    invocation.insert("cwd".into(), json!(cwd));
     let mut environment = serde_json::Map::new();
     if loaded.mode == crate::project::layout_types::Mode::Local {
         for name in [
@@ -215,9 +217,9 @@ fn exact_argv(loaded: &Loaded, argv: &[Value]) -> Option<String> {
         }
     }
     if !environment.is_empty() {
-        invocation["env"] = Value::Object(environment);
+        invocation.insert("env".into(), Value::Object(environment));
     }
-    serde_json::to_string(&invocation).ok()
+    serde_json::to_string(&route).ok()
 }
 
 fn text(value: &Value) -> String {

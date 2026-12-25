@@ -690,6 +690,28 @@ fn marked_source_guard_revocation_and_profile_changes_keep_the_work_readable() {
         let id = item(&f, "worker", TASK);
         choose(&f, "worker", TASK, &[&id], "absent");
         let a = f.worker(TASK);
+        let before = f.ok(&["work", "detail", &a, "--json"]);
+        assert_eq!(before["recipientHandoff"]["state"], "conditional_read");
+        let argv = before["recipientHandoff"]["command"]["argv"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        let guarded = || {
+            support::git_topology::command(&argv[0])
+                .args(&argv[1..])
+                .current_dir(&f.root)
+                .env("EXITBIND_BINDINGS_DIR", f.root.join("fixture-bindings"))
+                .output()
+                .unwrap()
+        };
+        let original = guarded();
+        assert!(
+            original.status.success(),
+            "{change}: {}",
+            diagnostic(&original)
+        );
         match change {
             "source" => fs::write(f.root.join("lesson.json"), b"{}").unwrap(),
             "guard" => fs::write(f.root.join("guard"), b"changed").unwrap(),
@@ -704,6 +726,13 @@ fn marked_source_guard_revocation_and_profile_changes_keep_the_work_readable() {
                 fs::write(f.root.join(profile), b"Changed profile").unwrap();
             }
         }
+        let outdated = guarded();
+        assert!(!outdated.status.success(), "{change}: {outdated:?}");
+        assert!(
+            diagnostic(&outdated).contains("recipient handoff changed"),
+            "{change}: {}",
+            diagnostic(&outdated)
+        );
         let detail = f.ok(&["work", "detail", &a, "--json"]);
         // Advisory changes never invalidate the Work or its current action.
         assert_eq!(detail["valid"], true, "{change}: {detail}");
@@ -720,8 +749,41 @@ fn marked_source_guard_revocation_and_profile_changes_keep_the_work_readable() {
                 detail["recipientContext"]["available"], true,
                 "{change}: {detail}"
             );
+            assert_eq!(detail["recipientHandoff"]["state"], "conditional_read");
+            assert!(detail["actionForms"]["beforeEditing"].is_object());
         }
     }
+}
+
+#[test]
+fn required_phase_guidance_overflow_still_withholds_the_permit() {
+    let f = local();
+    let guidance = "complete required guidance line\n".repeat(400);
+    assert!(guidance.len() > 10 * 1024 && guidance.len() < 16 * 1024);
+    fs::write(f.root.join("phase.md"), guidance).unwrap();
+    let mut config = f.config();
+    config["agents"]["worker"]["phaseGuidance"] =
+        json!([{"id":"phase-test","phase":"implementation","path":"phase.md"}]);
+    f.save(&config);
+    f.accept_lesson();
+    let id = item(&f, "worker", TASK);
+    choose(&f, "worker", TASK, &[&id], "absent");
+    let work = f.worker(TASK);
+    let detail = f.ok(&["work", "detail", &work, "--json"]);
+    assert_eq!(
+        detail["recipientContext"]["guidance"]["phaseGuidance"]["overflowCount"],
+        1
+    );
+    assert_eq!(
+        detail["recipientHandoff"]["state"],
+        "required_context_missing"
+    );
+    assert!(detail["actionForms"]["beforeEditing"].is_null());
+    assert!(detail["actionForms"]["choices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|choice| choice["label"] == "blocked"));
 }
 
 #[test]
