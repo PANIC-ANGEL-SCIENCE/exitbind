@@ -99,6 +99,23 @@ fn form(root: &Path, work: &str, value: &Value, label: &str) -> Vec<String> {
     argv.into_iter().skip(1).collect()
 }
 
+fn handoff(value: &Value) -> Vec<String> {
+    let route = &value["recipientHandoff"];
+    assert_eq!(route["state"], "conditional_read", "{value}");
+    let command = &route["command"];
+    assert_complete_route_flags(command, value);
+    let args = command["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|arg| arg.as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(args[0], env!("CARGO_BIN_EXE_exitbind"));
+    assert_eq!(&args[1..3], &["work", "detail"]);
+    assert!(args.iter().any(|arg| arg == "--context"));
+    args[1..].to_vec()
+}
+
 #[test]
 fn post_permit_forms_are_current_and_old_return_binding_refuses() {
     let root = support::temp("post-permit actions with spaces");
@@ -158,6 +175,20 @@ fn post_permit_forms_are_current_and_old_return_binding_refuses() {
     assert_eq!(worker["kind"], "work_actor_context");
     assert_eq!(worker["requiredContentComplete"], true);
     assert_eq!(worker["instructions"]["profile"]["complete"], true);
+    let offered_handoff = handoff(&scoped);
+    let received = value(run(&root, &offered_handoff, None));
+    assert_eq!(
+        received["recipientHandoff"]["state"],
+        "verified_current_session"
+    );
+    assert_eq!(
+        received["recipient"]["assignment"],
+        worker["recipient"]["assignment"]
+    );
+    assert_eq!(
+        form(&root, work, &received, "completed"),
+        form(&root, work, &scoped, "completed")
+    );
     let old_return = form(&root, work, &scoped, "completed");
     let mut permit_command = scoped["effectiveAction"]["beforeEditing"]["command"].clone();
     for argument in permit_command["argv"].as_array_mut().unwrap() {
@@ -207,6 +238,13 @@ fn post_permit_forms_are_current_and_old_return_binding_refuses() {
     assert_eq!(permit["effectiveAction"]["exists"], true);
     assert_ne!(permit["effectiveAction"]["binding"], worker["binding"]);
     assert_eq!(permit["effect"], "recorded");
+    assert!(permit["nextAction"]["when"]
+        .as_str()
+        .unwrap()
+        .contains("current return form already delivered"));
+    let stale_handoff = run(&root, &offered_handoff, None);
+    assert!(!stale_handoff.status.success());
+    assert!(!String::from_utf8_lossy(&stale_handoff.stdout).contains("recipientContext"));
     fs::write(root.join("src/result.txt"), "The requested result\n").unwrap();
     let stale = run(
         &root,
@@ -228,7 +266,8 @@ fn post_permit_forms_are_current_and_old_return_binding_refuses() {
         next_step["currentDelivery"]["inputsSha256"],
         continuity["inputsSha256"]
     );
-    let next_return = form(&root, work, &next_step, "completed");
+    let next_return = form(&root, work, &permit, "completed");
+    assert_eq!(next_return, form(&root, work, &next_step, "completed"));
     let next = &permit["nextAction"];
     assert_complete_route_flags(next, &permit);
     let next_argv = next["command"]
@@ -280,6 +319,14 @@ fn post_permit_forms_are_current_and_old_return_binding_refuses() {
     assert_eq!(checked["currentDelivery"]["requiredContentComplete"], true);
     assert_eq!(checked["effectiveAction"]["kind"], "spawn");
     assert!(!checked["eventSha256"].is_null());
+    let reviewer_handoff = handoff(&checked);
+    let reviewer = value(run(&root, &reviewer_handoff, None));
+    assert_eq!(reviewer["recipient"]["role"], "reviewer");
+    assert_eq!(
+        reviewer["recipientHandoff"]["state"],
+        "verified_current_session"
+    );
+    assert!(!run(&root, &offered_handoff, None).status.success());
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -329,12 +376,16 @@ fn changed_worker_instructions_require_current_full_context() {
     let worker = &scoped["currentDelivery"];
     assert_eq!(worker["requiredContentComplete"], true);
     let old_recipient = worker["contextIdentity"]["recipientSha256"].clone();
+    let old_handoff = handoff(&scoped);
     let config: Value =
         serde_json::from_slice(&fs::read(root.join("exitbind.json")).unwrap()).unwrap();
     let profile = root.join(config["agents"]["worker"]["profile"].as_str().unwrap());
     let mut content = fs::read_to_string(&profile).unwrap();
     content.push_str("\nChanged worker instruction from the fixture owner.\n");
     fs::write(&profile, &content).unwrap();
+    let refused = run(&root, &old_handoff, None);
+    assert!(!refused.status.success());
+    assert!(!String::from_utf8_lossy(&refused.stdout).contains(&content));
     let mut permit = scoped["effectiveAction"]["beforeEditing"]["command"]["argv"]
         .as_array()
         .unwrap()
@@ -378,5 +429,102 @@ fn changed_worker_instructions_require_current_full_context() {
         assert_eq!(current["recipientContext"]["profile"]["content"], content);
         assert_ne!(current["contextIdentity"]["recipientSha256"], old_recipient);
     }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn unreadable_required_scope_withholds_dependent_forms_but_keeps_block_report() {
+    let root = support::temp("unreadable required scope");
+    support::git_topology::repository(&root);
+    fs::write(root.join("README.md"), "Fixture\n").unwrap();
+    let setup = invoke(
+        &root,
+        &[
+            "setup",
+            "--mode",
+            "portable",
+            "--root",
+            ".",
+            "--worker-observe",
+            "README.md",
+            "--worker-write",
+            "README.md",
+            "--worker-commands",
+            "true",
+            "--goal",
+            "Retain the full scope",
+            "--check-command",
+            "true",
+            "--review-policy",
+            "required",
+            "--json",
+            "--apply",
+        ],
+    );
+    let begin = setup["next"]["argv"][0]
+        .as_array()
+        .unwrap()
+        .iter()
+        .skip(1)
+        .map(|a| a.as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    let started = value(run(&root, &begin, None));
+    let work = started["work"].as_str().unwrap();
+    let scoped = value(run(
+        &root,
+        &form(&root, work, &started, "scoped"),
+        Some(&"x".repeat(200_068)),
+    ));
+    let detail = invoke(&root, &["work", "detail", work, "--json"]);
+    for response in [&scoped, &detail] {
+        assert_eq!(
+            response["recipientHandoff"]["state"], "required_context_missing",
+            "{response}"
+        );
+        assert!(response["recipientHandoff"]["missing"]
+            .as_str()
+            .unwrap()
+            .contains("evidence"));
+        assert_eq!(response["effectiveAction"]["exists"], false);
+        assert_eq!(response["effectiveAction"]["requiresDetail"], true);
+        assert!(response["effectiveAction"]["delegation"].is_null());
+        let forms = response
+            .get("actionForms")
+            .unwrap_or(&response["effectiveAction"]);
+        assert!(forms["beforeEditing"].is_null());
+        assert!(forms["currentGrant"].is_null());
+        assert!(forms["choices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|choice| choice["label"] == "blocked"));
+    }
+    for navigation in [
+        invoke(
+            &root,
+            &["work", "detail", work, "--view", "action", "--json"],
+        ),
+        invoke(&root, &["work", "next", work, "--json"]),
+        invoke(&root, &["work", "next", work, "--full", "--json"]),
+    ] {
+        assert_eq!(
+            navigation["recipientHandoff"]["state"], "required_context_missing",
+            "{navigation}"
+        );
+        assert_eq!(navigation["effectiveAction"]["exists"], false);
+        assert_eq!(navigation["effectiveAction"]["requiresDetail"], true);
+        assert!(navigation["effectiveAction"]["beforeEditing"].is_null());
+        assert!(navigation["effectiveAction"]["delegation"].is_null());
+        assert!(navigation["next"]["current"]["actionForm"]["beforeEditing"].is_null());
+    }
+    let read = detail["sections"]["evidence"]["items"][0]["artifact"]["access"]["legacySection"]
+        ["command"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .skip(1)
+        .map(|v| v.as_str().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    assert!(!run(&root, &read, None).status.success());
     fs::remove_dir_all(root).unwrap();
 }

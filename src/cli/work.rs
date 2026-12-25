@@ -206,6 +206,9 @@ fn project_public_step(
         return false;
     }
     if value["currentDelivery"]["kind"] == "work_detail" {
+        if value["currentDelivery"]["recipientHandoff"].is_object() {
+            value["recipientHandoff"] = value["currentDelivery"]["recipientHandoff"].clone();
+        }
         let reuse_recipient = value["currentDelivery"]["recipient"]["role"] == "lead"
             && matches!(
                 value["actionForms"]["state"].as_str(),
@@ -224,9 +227,12 @@ fn project_public_step(
         {
             value["currentDelivery"] = context;
         } else {
+            let reason = value["recipientHandoff"]["missing"]
+                .as_str()
+                .unwrap_or("required current context needs the complete detail route")
+                .to_owned();
             value["currentDelivery"] = json!({"kind":"work_actor_context", "complete":false,
-                "requiredContentComplete":false,
-                "reason":"required current context needs the complete detail route"});
+                "requiredContentComplete":false, "reason":reason});
             value["effectiveAction"]["requiresDetail"] = json!(true);
         }
     }
@@ -972,6 +978,7 @@ fn navigation_step(loaded: &config::Loaded, work: &str, original: &Value) -> Opt
     ) {
         return None;
     }
+    crate::work::recipient_handoff::decorate(loaded, &mut detail);
     crate::work::readable::public_delivery(&mut detail);
     let identity = crate::work::readable::public_context_identities(&detail)?;
     let delivery = json!({"kind":"work_context_reference","complete":false,
@@ -1006,6 +1013,9 @@ fn navigation_step(loaded: &config::Loaded, work: &str, original: &Value) -> Opt
     let mut step = json!({"compact":true,"work":work,"effect":"no-change",
         "reason":original["reason"],"current":current,"next":next,
         "currentDelivery":delivery,"actionForms":detail["actionForms"],"navigationStep":true});
+    if detail["recipientHandoff"].is_object() {
+        step["recipientHandoff"] = detail["recipientHandoff"].clone();
+    }
     for field in [
         "producer",
         "recorder",
@@ -1783,6 +1793,7 @@ fn print_active_read_json(
     value: &serde_json::Value,
 ) -> Result<(), String> {
     let mut value = crate::work::effective_action::attach(value);
+    block_missing_navigation(loaded, &mut value);
     crate::work::readable::public_delivery(&mut value);
     crate::work::action_forms::public_permit_guidance(&mut value);
     crate::work::action_forms::public_fill_guidance(&mut value);
@@ -1810,10 +1821,36 @@ fn print_active_read_json(
     print_json(&value)
 }
 
+fn block_missing_navigation(loaded: &config::Loaded, value: &mut Value) {
+    if value["recipientHandoff"].is_object() {
+        return;
+    }
+    let action = value["next"]["action"]
+        .as_str()
+        .or(value["current"]["action"].as_str());
+    let role = value["next"]["role"]
+        .as_str()
+        .or(value["current"]["recipient"]["role"].as_str());
+    let Some(role) = role.filter(|role| matches!(*role, "worker" | "reviewer")) else {
+        return;
+    };
+    if action != Some("spawn") {
+        return;
+    }
+    let Some(work) = value["work"].as_str().map(str::to_owned) else {
+        return;
+    };
+    let role = role.to_owned();
+    if let Some(missing) = crate::work::recipient_handoff::missing_for_navigation(loaded, &work) {
+        crate::work::recipient_handoff::block_navigation(value, &role, missing);
+    }
+}
+
 /// Complete the known routes in an existing compact read without changing its
 /// budget. If whole routes do not fit, keep an explicit read-only recovery.
 fn print_compact_read(loaded: &config::Loaded, value: &serde_json::Value) -> Result<(), String> {
     let mut value = crate::work::effective_action::attach(value);
+    block_missing_navigation(loaded, &mut value);
     crate::work::action_forms::public_permit_guidance(&mut value);
     crate::work::action_forms::public_fill_guidance(&mut value);
     let mut routes_complete = true;
@@ -2170,6 +2207,14 @@ fn bounded_step_json(
     previous: Option<&serde_json::Value>,
 ) -> Result<Value, String> {
     let mut value = crate::work::effective_action::attach(value);
+    if value.get("recipientHandoff").is_none() {
+        crate::work::recipient_handoff::decorate(loaded, &mut value);
+    }
+    if value["currentDelivery"].is_object()
+        && value["currentDelivery"].get("recipientHandoff").is_none()
+    {
+        crate::work::recipient_handoff::decorate(loaded, &mut value["currentDelivery"]);
+    }
     crate::work::readable::public_delivery(&mut value);
     if let Some(identity) = crate::work::readable::public_context_identities(&value) {
         value["contextIdentity"] = identity;
@@ -2179,6 +2224,9 @@ fn bounded_step_json(
     {
         value["currentDelivery"]["contextIdentity"] = identity;
     }
+    if value["currentDelivery"]["recipientHandoff"].is_object() {
+        value["recipientHandoff"] = value["currentDelivery"]["recipientHandoff"].clone();
+    }
     if let Some(previous) = previous {
         let mut previous = previous.clone();
         crate::work::readable::public_delivery(&mut previous);
@@ -2186,6 +2234,9 @@ fn bounded_step_json(
             crate::work::readable::public_context_continuity(&previous, &value["currentDelivery"])
         {
             value["currentDelivery"] = continuity;
+            if value["allowed"] == true && value["currentGrant"].is_object() {
+                value["nextAction"]["when"] = json!("After the permitted edit, use the current return form already delivered here if the verified context remains current. Read this route if continuity is uncertain; never reuse the pre-permit return binding.");
+            }
         }
     }
     crate::work::readable::public_embedded_delivery(&mut value);
@@ -2200,6 +2251,7 @@ fn bounded_step_json(
         "/next/current",
         "/nextAction",
         "/full",
+        "/recipientHandoff",
         "/recipientContext/guidance",
         "/sections/tasks",
         "/sections/assignment/residual/humanHelp",

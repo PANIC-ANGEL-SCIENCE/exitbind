@@ -35,6 +35,7 @@ mod permit_response;
 pub(crate) mod pre_return_recovery;
 pub(crate) mod quarantine;
 pub(crate) mod readable;
+pub(crate) mod recipient_handoff;
 mod recovery;
 pub(crate) mod refreshed_action;
 mod replacement_relation;

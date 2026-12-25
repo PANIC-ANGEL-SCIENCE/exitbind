@@ -40,6 +40,13 @@ Verify the current binding and applicable grant. If the recipient or required co
 changed, or continuity cannot be established, acquire the applicable complete
 bytes through the emitted route before the next dependent effect.
 
+For transferred Worker or Reviewer forms not verified in the acting session,
+follow the exact read-only `recipientHandoff.command` before acting. It compares
+the expected assignment and required content and returns current forms only on
+a match. A verified same-session delivery stays direct. Missing required material
+remains explicit and uses the offered scoped recovery; an unavailable optional
+session Goal is not imported or treated as verified.
+
 When diagnostic navigation is needed, use `work detail WORK --view action --json`.
 Its navigation is bounded to 8 KiB, with separately bounded recipient guidance;
 it is incomplete and never review or acceptance evidence. Compact `work next`

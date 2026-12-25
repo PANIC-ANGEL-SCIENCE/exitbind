@@ -93,7 +93,9 @@ fn read_after_reads(
     super::details::ensure_current_config(loaded)?;
     let fresh_snapshot = RunSnapshot::capture(loaded, &super::resolve(loaded, work)?)?;
     let fresh = super::next_from(loaded, work, &fresh_snapshot)?;
-    if super::details::binding(loaded, work, &fresh_snapshot, &fresh)? != binding {
+    if super::details::binding(loaded, work, &fresh_snapshot, &fresh)? != binding
+        || fresh_snapshot.current_input_sha256() != snapshot.current_input_sha256()
+    {
         let route = crate::emitted::refresh(work, &loaded.path);
         return Err(format!("work detail changed during expansion; {route}"));
     }
@@ -561,7 +563,7 @@ fn fold_actor_context_evidence(context: &Value, evidence: &Value) -> Option<(Val
     Some((context, evidence))
 }
 
-fn incomplete_instruction_material(value: &Value) -> bool {
+pub(super) fn incomplete_instruction_material(value: &Value) -> bool {
     match value {
         Value::Object(object) => {
             object.get("complete") == Some(&json!(false))
@@ -581,7 +583,7 @@ fn incomplete_instruction_material(value: &Value) -> bool {
     }
 }
 
-fn instruction_body(value: &Value) -> Option<Value> {
+pub(super) fn instruction_body(value: &Value) -> Option<Value> {
     let content = value["content"].as_str()?;
     let sha256 = value["sha256"].as_str()?;
     if value["complete"] != true

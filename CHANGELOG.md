@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.31.37
+
+Release: https://github.com/PANIC-ANGEL-SCIENCE/exitbind/releases/tag/v0.31.37 — the tag sits on this entry's release commit, and the page lists its assets once they are published.
+
+- Offer a receiving-session read for transferred Worker and Reviewer handoffs, preserving current assignment, evidence and authority checks.
+- Keep verified post-permit return forms direct, and identify unreadable required material before presenting dependent actions.
+
 ## 0.31.36
 
 Release: https://github.com/PANIC-ANGEL-SCIENCE/exitbind/releases/tag/v0.31.36 — the tag sits on this entry's release commit, and the page lists its assets once they are published.

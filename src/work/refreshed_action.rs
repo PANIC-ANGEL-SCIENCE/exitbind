@@ -40,14 +40,35 @@ pub(crate) fn attach(loaded: &Loaded, work: &str, next: &Value, response: &mut V
     // context with its forms. The old compact route remains the truthful
     // fallback when current detail cannot be delivered within its own bound.
     if let Ok(mut delivery) = super::readable::current(loaded, work) {
-        if delivery["binding"] == binding && delivery["complete"] == true {
+        super::recipient_handoff::decorate(loaded, &mut delivery);
+        if delivery["binding"] == binding
+            && (delivery["complete"] == true
+                || delivery["recipientHandoff"]["state"] == "required_context_missing")
+        {
             super::readable::public_delivery(&mut delivery);
             let mut candidate = response.clone();
             candidate.as_object_mut().unwrap().remove("effectiveAction");
             candidate["current"] = next["current"].clone();
             candidate["actionForms"] = delivery["actionForms"].clone();
+            let missing = delivery["recipientHandoff"]["state"] == "required_context_missing";
             candidate["currentDelivery"] = delivery;
+            if missing {
+                if let Some(current) = candidate["current"].as_object_mut() {
+                    current.remove("actionForm");
+                }
+                if let Some(current) = candidate
+                    .pointer_mut("/next/current")
+                    .and_then(Value::as_object_mut)
+                {
+                    current.remove("actionForm");
+                }
+            }
             candidate = super::effective_action::attach(&candidate);
+            if missing {
+                candidate["effectiveAction"]["requiresDetail"] = json!(true);
+                candidate["effectiveAction"]["blocker"] =
+                    candidate["currentDelivery"]["effectiveAction"]["blocker"].clone();
+            }
             // The normal same-host route validates the session and assignment.
             // Only attach it to the matching current spawn and retain it whole.
             if candidate["next"]["action"] == "spawn"
@@ -77,7 +98,26 @@ pub(crate) fn attach(loaded: &Loaded, work: &str, next: &Value, response: &mut V
     candidate.as_object_mut().unwrap().remove("effectiveAction");
     candidate["current"] = super::compact::minimal_current(&next["current"]);
     candidate["actionForms"] = super::action_forms::full(loaded, work, next, binding);
+    if next["action"] == "spawn" && matches!(next["role"].as_str(), Some("worker" | "reviewer")) {
+        let role = next["role"].as_str().unwrap_or_default();
+        super::recipient_handoff::withhold(&mut candidate["actionForms"], role);
+        candidate["actionForms"]["state"] = json!("required_context_missing");
+        candidate["actionForms"]["reason"] = json!({"code":"required_context_missing",
+            "detail":"current recipient instructions or evidence could not be read"});
+        if let Some(current) = candidate["current"].as_object_mut() {
+            current.remove("actionForm");
+        }
+        candidate["recipientHandoff"] = json!({"version":1,"state":"required_context_missing",
+            "missing":"current recipient instructions or evidence could not be read",
+            "recovery":next["current"]["details"]["grouped"],
+            "meaning":"Read the current scoped material before dependent mutation or approval."});
+    }
     candidate = super::effective_action::attach(&candidate);
+    if candidate["recipientHandoff"]["state"] == "required_context_missing" {
+        candidate["effectiveAction"]["requiresDetail"] = json!(true);
+        candidate["effectiveAction"]["blocker"] = json!({"code":"required_context_missing",
+            "detail":"current recipient instructions or evidence could not be read"});
+    }
     if size(&candidate) <= super::compact::MAX_RESPONSE_BYTES {
         *response = candidate;
         return;
@@ -101,10 +141,17 @@ pub(crate) fn attach(loaded: &Loaded, work: &str, next: &Value, response: &mut V
         "actionForm":{"state":next["current"]["actionForm"]["state"]},
     });
     candidate = super::effective_action::attach(&candidate);
-    if candidate["effectiveAction"]["exists"] == true {
-        if let Some(grant) = response.get("currentGrant") {
-            candidate["effectiveAction"]["currentGrant"] = grant.clone();
-        }
+    if next["action"] == "spawn" && matches!(next["role"].as_str(), Some("worker" | "reviewer")) {
+        candidate["effectiveAction"]["exists"] = json!(false);
+        candidate["effectiveAction"]["kind"] = Value::Null;
+        candidate["effectiveAction"]["actorAction"] = json!("none");
+        candidate["effectiveAction"]["state"] = json!("blocked");
+        candidate["effectiveAction"]["requiresDetail"] = json!(true);
+        candidate["effectiveAction"]["blocker"] = json!({"code":"required_context_missing",
+            "detail":"current recipient instructions or evidence could not be read"});
+        candidate["recipientHandoff"] = json!({"version":1,"state":"required_context_missing",
+            "missing":"current recipient instructions or evidence could not be read",
+            "recovery":next["current"]["details"]["grouped"]});
     }
     if size(&candidate) <= super::compact::MAX_RESPONSE_BYTES {
         *response = candidate;

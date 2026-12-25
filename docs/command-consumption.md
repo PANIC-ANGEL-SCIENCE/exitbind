@@ -68,6 +68,17 @@ that anyone read it. If the recipient or required content changed, or the host
 cannot establish continuity, follow the emitted full-detail route and account
 for that read. Do not treat an incomplete projection as complete detail.
 
+For transferred Worker or Reviewer forms whose delivery is not verified in the
+receiving session, follow the exact `recipientHandoff.command` first. Its
+read-only `work detail WORK --context TOKEN --json` compares the current
+assignment, recipient, subject, ledger head, inputs, instructions and evidence
+before showing current forms. A changed or unavailable required fact refuses
+without an effect. A separately optional session Goal can remain unavailable;
+the read does not import its parent's values. When delivery is already verified
+in the acting session, the current direct forms remain usable. A
+`required_context_missing` handoff names the missing material and offers a
+scoped read; dependent mutation and approval forms are withheld.
+
 The actor projection keeps the selected guidance bodies and their identities
 while omitting memory reference transport paths. Existing scoped read routes
 remain available. Explicit `work detail` and `begin --detail` retain their

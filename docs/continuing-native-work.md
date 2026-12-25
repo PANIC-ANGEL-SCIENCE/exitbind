@@ -74,6 +74,16 @@ hostile PATH. A route marked `sameExecutableRequired` or `sameConfigRequired`
 requires that exact invoking value before execution. These read-only routes
 create no grant, launch no provider and change no managed-edit baseline.
 
+A complete ordinary Worker or Reviewer delivery includes `recipientHandoff`.
+If its forms are transferred to a session where delivery is unverified, run its
+exact read-only `command` before acting. The guarded detail refuses a changed
+assignment or required content and returns current receiving-session forms only
+when the bound facts match. A verified delivery in the acting session stays
+direct. An optional session Goal that cannot be observed remains unavailable;
+required named context remains bound. If required material is unreadable,
+`recipientHandoff` names it and offers a scoped recovery read without presenting
+dependent mutation or approval as ready.
+
 `work expand WORK REFERENCE --json` returns exact JSON section bytes encoded
 as hex, with their hash, total byte count and offset. Each page carries at most
 24 KiB of section bytes; the complete response stays within 64 KiB. Follow
