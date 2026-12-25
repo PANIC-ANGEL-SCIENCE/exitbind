@@ -151,6 +151,101 @@ fn opaque_oracle_binds_public_operands_to_the_fixture_and_their_roles() {
 }
 
 #[test]
+fn opaque_oracle_checks_recipient_handoff_read_routes() {
+    let fixture = Fixture::new_single();
+    let executable = fs::canonicalize(env!("CARGO_BIN_EXE_exitbind")).unwrap();
+    let config = fs::canonicalize(fixture.root.join("exitbind.json")).unwrap();
+    let work = format!("smw_{}", "a".repeat(64));
+    let binding = "b".repeat(64);
+    let token = format!("o1-{}-u", "c".repeat(64));
+    let mut value = serde_json::json!({
+        "work":work, "binding":binding, "recipient":{"agent":"worker"},
+        "recipientHandoff":{"version":1,"state":"conditional_read","readOnly":true,
+            "command":{"argv":[executable,"work","detail",work,"--context",token,
+                "--json","--config",config],
+                "sameExecutableRequired":false,"sameConfigRequired":false}}
+    });
+    assert_opaque_envelope(&value, &fixture.root);
+    let mut compact = value.clone();
+    compact.as_object_mut().unwrap().remove("binding");
+    compact["current"] = serde_json::json!({"binding":binding});
+    assert_opaque_envelope(&compact, &fixture.root);
+    let mut full_next = value.clone();
+    full_next.as_object_mut().unwrap().remove("binding");
+    full_next["next"] = serde_json::json!({"current":{"binding":binding}});
+    assert_opaque_envelope(&full_next, &fixture.root);
+    let rejects = |label: &str, value: &Value| {
+        assert!(
+            std::panic::catch_unwind(|| assert_opaque_envelope(value, &fixture.root)).is_err(),
+            "forged {label} was accepted"
+        );
+    };
+    let mut wrong_executable = value.clone();
+    wrong_executable["recipientHandoff"]["command"]["argv"][0] = serde_json::json!("/bin/sh");
+    rejects("handoff executable", &wrong_executable);
+    let mut wrong_config = value.clone();
+    *wrong_config["recipientHandoff"]["command"]["argv"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap() = serde_json::json!("/tmp/other-config.json");
+    rejects("handoff configuration", &wrong_config);
+    let mut wrong_work = value.clone();
+    wrong_work["recipientHandoff"]["command"]["argv"][3] = serde_json::json!("smw_other");
+    rejects("handoff Work", &wrong_work);
+    let mut mutation = value.clone();
+    mutation["recipientHandoff"]["command"]["argv"][2] = serde_json::json!("return");
+    rejects("handoff mutation", &mutation);
+    let mut unknown_neighbor = value.clone();
+    unknown_neighbor["recipientHandoff"]["unknown"] = serde_json::json!(config);
+    rejects("handoff neighbor", &unknown_neighbor);
+    let mut bad_token = value.clone();
+    bad_token["recipientHandoff"]["command"]["argv"][5] = serde_json::json!("o1-invalid-u");
+    rejects("handoff context token", &bad_token);
+    let mut not_read_only = value.clone();
+    not_read_only["recipientHandoff"]["readOnly"] = serde_json::json!(false);
+    rejects("handoff read-only flag", &not_read_only);
+
+    value["recipientHandoff"] = serde_json::json!({"version":1,"state":"section_reads_required",
+        "binding":binding,"recovery":{"readOnly":true,"sameExecutableRequired":false,
+        "sameConfigRequired":false,"command":[executable,"work","next",work,"--full",
+            "--json","--config",config]}});
+    assert_opaque_envelope(&value, &fixture.root);
+    let mut wrong_binding = value.clone();
+    wrong_binding["recipientHandoff"]["binding"] = serde_json::json!("d".repeat(64));
+    rejects("section binding", &wrong_binding);
+    let mut recovery_mutation = value.clone();
+    recovery_mutation["recipientHandoff"]["recovery"]["command"][2] = serde_json::json!("return");
+    rejects("recovery mutation", &recovery_mutation);
+    let mut bounded = value.clone();
+    bounded["recipientHandoff"]["recovery"] = serde_json::json!({"readOnly":true,
+        "sameExecutableRequired":true,"sameConfigRequired":true,
+        "command":["work","next",work,"--full","--json","--config"]});
+    assert_opaque_envelope(&bounded, &fixture.root);
+
+    let reference = format!("ref:work-section:v2:{binding}:evidence:0");
+    value["recipientHandoff"] = serde_json::json!({"version":1,"state":"required_context_missing",
+        "recovery":{"readOnly":true,"sameExecutableRequired":false,
+        "sameConfigRequired":false,"reference":reference,
+        "command":[executable,"work","expand",work,reference,"--json","--config",config]}});
+    assert_opaque_envelope(&value, &fixture.root);
+    let mut wrong_reference = value.clone();
+    wrong_reference["recipientHandoff"]["recovery"]["command"][4] =
+        serde_json::json!(format!("ref:work-section:v2:{}:evidence:0", "d".repeat(64)));
+    rejects("evidence binding", &wrong_reference);
+    value["recipientHandoff"]["recovery"] = serde_json::json!({"readOnly":true,
+        "sameExecutableRequired":false,"sameConfigRequired":false,
+        "command":[executable,"work","detail",work,"--view","action","--json","--config",config]});
+    assert_opaque_envelope(&value, &fixture.root);
+    value["recipientHandoff"]["recovery"] = serde_json::json!({"readOnly":true,
+        "sameExecutableRequired":false,"sameConfigRequired":false,
+        "command":[executable,"profile","worker","--config",config]});
+    assert_opaque_envelope(&value, &fixture.root);
+    value["recipientHandoff"]["recovery"]["command"][2] = serde_json::json!("other-agent");
+    rejects("profile recipient", &value);
+}
+
+#[test]
 fn opaque_oracle_binds_full_detail_to_the_current_work() {
     let fixture = Fixture::new_single();
     let other = Fixture::new_single();
@@ -339,6 +434,14 @@ fn opaque_oracle_validates_typed_delivery_without_trusting_its_neighbors() {
         scoped["currentDelivery"]["binding"],
         scoped["current"]["binding"]
     );
+    let mut typed_worker = scoped.clone();
+    typed_worker["currentDelivery"] = fixture.value(&["work", "detail", work, "--json"], None);
+    assert!(typed_worker["currentDelivery"]["recipientHandoff"].is_object());
+    assert_opaque_envelope(&typed_worker, &fixture.root);
+    let mut bad_nested_handoff = typed_worker;
+    bad_nested_handoff["currentDelivery"]["recipientHandoff"]["command"]["argv"][2] =
+        serde_json::json!("return");
+    rejects(&bad_nested_handoff);
     let mut bad_actor_work = scoped.clone();
     bad_actor_work["currentDelivery"]["work"] = serde_json::json!("smw_foreign");
     rejects(&bad_actor_work);

@@ -150,6 +150,8 @@ fn command_array(path: &[Step<'_>]) -> bool {
         path,
         [K("effectiveAction"), K("detail"), K("command")]
             | [K("effectiveAction"), K("command"), K("argv")]
+            | [K("recipientHandoff"), K("command"), K("argv")]
+            | [K("recipientHandoff"), K("recovery"), K("command")]
             | [K("nextAction"), K("command")]
             | [K("nextAction"), K("command"), K("argv")]
             | [K("continuation"), K("command")]
@@ -271,6 +273,14 @@ fn display(path: &[Step<'_>]) -> String {
 pub(super) fn assert_opaque_envelope(value: &Value, fixture_root: &Path) {
     let identity = FixtureIdentity::new(fixture_root);
     check_full_detail(value, &identity);
+    check_recipient_handoff(value, value, &identity);
+    if let Some(delivery) = value
+        .get("currentDelivery")
+        .filter(|delivery| delivery.get("recipientHandoff").is_some())
+    {
+        assert_eq!(delivery["kind"], "work_detail");
+        check_recipient_handoff(delivery, value, &identity);
+    }
     let mutation = value["compact"] == true && value["effect"].is_string();
     let ledger = if mutation {
         value["reference"]["ledger"].as_str()
@@ -288,6 +298,168 @@ pub(super) fn assert_opaque_envelope(value: &Value, fixture_root: &Path) {
     let mut checked = value.clone();
     check_current_delivery(&mut checked, value, fixture_root, &identity);
     visit(&checked, &mut Vec::new(), ledger, &identity, false);
+}
+
+fn handoff_binding(value: &Value) -> Option<&str> {
+    value["binding"]
+        .as_str()
+        .or_else(|| value.pointer("/current/binding").and_then(Value::as_str))
+        .or_else(|| {
+            value
+                .pointer("/next/current/binding")
+                .and_then(Value::as_str)
+        })
+        .or_else(|| {
+            value
+                .pointer("/effectiveAction/binding")
+                .and_then(Value::as_str)
+        })
+}
+
+fn valid_handoff_token(token: &str) -> bool {
+    fn digest(value: &str) -> bool {
+        value.len() == 64
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    }
+    let parts = token.split('-').collect::<Vec<_>>();
+    match parts.as_slice() {
+        ["r1", core] => digest(core),
+        ["o1", core, tasks] => digest(core) && (*tasks == "u" || digest(tasks)),
+        _ => false,
+    }
+}
+
+/// Return the complete command words apart from its validated invocation
+/// operands. Bounded routes may explicitly require the same operands.
+fn handoff_words<'a>(
+    route: &'a Value,
+    field: &str,
+    identity: &FixtureIdentity,
+) -> Option<Vec<&'a str>> {
+    let Some(argv) = route.get(field).filter(|value| !value.is_null()) else {
+        assert_eq!(route["available"], false, "missing handoff route");
+        return None;
+    };
+    let argv = argv.as_array().expect("handoff command must be an array");
+    let argv = argv
+        .iter()
+        .map(|value| value.as_str().expect("handoff argument must be text"))
+        .collect::<Vec<_>>();
+    let same_executable = route["sameExecutableRequired"]
+        .as_bool()
+        .expect("handoff executable flag");
+    let same_config = route["sameConfigRequired"]
+        .as_bool()
+        .expect("handoff configuration flag");
+    let mut first = 0;
+    let mut last = argv.len();
+    if !same_executable {
+        assert!(
+            argv.first()
+                .is_some_and(|value| identity.executable.exact(value)),
+            "handoff executable differs from fixture"
+        );
+        first += 1;
+    }
+    if same_config {
+        assert_eq!(argv.last(), Some(&"--config"));
+        last -= 1;
+    } else {
+        assert!(last >= 2 && argv[last - 2] == "--config");
+        assert!(
+            identity.config.exact(argv[last - 1]),
+            "handoff configuration differs from fixture"
+        );
+        last -= 2;
+    }
+    assert!(first <= last, "handoff command has no words");
+    Some(argv[first..last].to_vec())
+}
+
+fn check_recipient_handoff(value: &Value, outer: &Value, identity: &FixtureIdentity) {
+    let Some(handoff) = value
+        .get("recipientHandoff")
+        .filter(|value| !value.is_null())
+    else {
+        return;
+    };
+    assert_eq!(handoff["version"], 1);
+    let work = value["work"]
+        .as_str()
+        .or_else(|| outer["work"].as_str())
+        .expect("handoff Work identity");
+    if let Some(outer_work) = outer["work"].as_str() {
+        assert_eq!(work, outer_work, "handoff Work differs from envelope");
+    }
+    let binding = handoff_binding(value)
+        .or_else(|| handoff_binding(outer))
+        .expect("handoff current binding");
+    if let Some(outer_binding) = handoff_binding(outer) {
+        assert_eq!(
+            binding, outer_binding,
+            "handoff binding differs from envelope"
+        );
+    }
+    match handoff["state"].as_str() {
+        Some("conditional_read" | "verified_current_session") => {
+            assert_eq!(handoff["readOnly"], true);
+            if let Some(words) = handoff_words(&handoff["command"], "argv", identity) {
+                match words.as_slice() {
+                    ["work", "detail", current, "--context", token, "--json"] => {
+                        assert_eq!(*current, work);
+                        assert!(valid_handoff_token(token), "invalid handoff context token");
+                    }
+                    _ => panic!("handoff command is not the current read-only detail route"),
+                }
+            }
+        }
+        Some("section_reads_required" | "required_context_missing") => {
+            let section_reads = handoff["state"] == "section_reads_required";
+            if section_reads {
+                assert_eq!(handoff["binding"], binding);
+            }
+            let recovery = &handoff["recovery"];
+            if recovery.is_null() {
+                assert!(!section_reads, "section reads require a route");
+                return;
+            }
+            assert_eq!(recovery["readOnly"], true);
+            if let Some(words) = handoff_words(recovery, "command", identity) {
+                match words.as_slice() {
+                    ["work", "next", current, "--full", "--json"] if section_reads => {
+                        assert_eq!(*current, work);
+                    }
+                    ["work", "detail", current, "--view", "action", "--json"] if !section_reads => {
+                        assert_eq!(*current, work);
+                    }
+                    ["work", "expand", current, reference, "--json"] if !section_reads => {
+                        assert_eq!(*current, work);
+                        assert_eq!(
+                            *reference,
+                            format!("ref:work-section:v2:{binding}:evidence:0")
+                        );
+                        assert_eq!(recovery["reference"], *reference);
+                    }
+                    ["profile", agent] if !section_reads => {
+                        let current_agent = value["recipient"]["agent"]
+                            .as_str()
+                            .or_else(|| {
+                                outer
+                                    .pointer("/current/recipient/agent")
+                                    .and_then(Value::as_str)
+                            })
+                            .or_else(|| outer.pointer("/next/agent").and_then(Value::as_str))
+                            .expect("handoff recipient agent");
+                        assert_eq!(*agent, current_agent);
+                    }
+                    _ => panic!("handoff recovery is not an allowed read-only route"),
+                }
+            }
+        }
+        _ => panic!("unknown recipient handoff state"),
+    }
 }
 
 // The root full descriptor is a current, read-only detail route. It is not
