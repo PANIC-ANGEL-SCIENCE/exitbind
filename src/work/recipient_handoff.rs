@@ -20,7 +20,8 @@ fn optional_goal(detail: &Value) -> bool {
     // A context-only parent Goal is not a requirement of an ordinary Work.
     // A project named contract is separately bound below, not discarded with
     // the optional native-session view.
-    detail["sections"]["assignment"]["assignment"]["basisSha256"].is_null()
+    detail["sections"]["tasks"]["overall"] == "not_requested"
+        || detail["sections"]["assignment"]["assignment"]["basisSha256"].is_null()
         || detail["projectGoalProgress"].is_object()
 }
 
