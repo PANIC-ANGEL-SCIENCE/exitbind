@@ -18,6 +18,15 @@ pub(crate) enum Phase {
     SemanticLink,
     Canonical,
     Digest,
+    OwnerLoad,
+    OwnerResolve,
+    OwnerMiddleCompare,
+    OwnerFinalCompare,
+    FirstRawDigest,
+    RecordFold,
+    RecheckAcquire,
+    RecheckRawDigest,
+    RecheckCompare,
 }
 
 #[derive(Debug, Default)]
@@ -44,6 +53,15 @@ pub(crate) struct Snapshot {
     semantic_link: Sample,
     canonical: Sample,
     digest: Sample,
+    owner_load: Sample,
+    owner_resolve: Sample,
+    owner_middle_compare: Sample,
+    owner_final_compare: Sample,
+    first_raw_digest: Sample,
+    record_fold: Sample,
+    recheck_acquire: Sample,
+    recheck_raw_digest: Sample,
+    recheck_compare: Sample,
 }
 
 impl Snapshot {
@@ -58,6 +76,15 @@ impl Snapshot {
             Phase::SemanticLink => &mut self.semantic_link,
             Phase::Canonical => &mut self.canonical,
             Phase::Digest => &mut self.digest,
+            Phase::OwnerLoad => &mut self.owner_load,
+            Phase::OwnerResolve => &mut self.owner_resolve,
+            Phase::OwnerMiddleCompare => &mut self.owner_middle_compare,
+            Phase::OwnerFinalCompare => &mut self.owner_final_compare,
+            Phase::FirstRawDigest => &mut self.first_raw_digest,
+            Phase::RecordFold => &mut self.record_fold,
+            Phase::RecheckAcquire => &mut self.recheck_acquire,
+            Phase::RecheckRawDigest => &mut self.recheck_raw_digest,
+            Phase::RecheckCompare => &mut self.recheck_compare,
         }
     }
 

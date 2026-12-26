@@ -378,8 +378,13 @@ fn recovery_reads_a_complete_journal_past_the_former_16_mib_bound() {
             diagnostic.as_ref().map(|record| record.is_some())
         );
     }
-    let read = first.unwrap().unwrap();
-    assert_eq!(&read, records.last().unwrap());
+    let probe = std::env::var_os("EXITBIND_RECOVERY_STAGE_PROBE").is_some();
+    if !probe || matches!(&first, Ok(Some(_))) {
+        assert_eq!(
+            first.as_ref().unwrap().as_ref().unwrap(),
+            records.last().unwrap()
+        );
+    }
 
     // Exercise native selector -> owner -> bounded recovery as one snapshot,
     // not just the journal reader. The fixture's ordinary Work history must
@@ -404,32 +409,54 @@ fn recovery_reads_a_complete_journal_past_the_former_16_mib_bound() {
     owner["sha256"] = json!(crate::evidence::hash::value(&owner));
     std::fs::write(session.root.join("owner.json"), owner.to_string()).unwrap();
     std::fs::write(state.join("session-goal.jsonl"), &raw).unwrap();
-    let snapshot = session
-        .recovery_snapshot(crate::session_goal::native::Access::ReadExisting)
-        .unwrap()
+    let snapshot = probe_owner_snapshot(&session, probe, 1);
+    if !probe || matches!(&snapshot, Ok(Some(_))) {
+        let snapshot = snapshot.as_ref().unwrap().as_ref().unwrap();
+        assert_eq!(snapshot.latest.as_ref(), records.last());
+        let display = crate::session_goal::display::recovery_metadata(
+            &session,
+            snapshot.latest.as_ref(),
+            None,
+            "now",
+        )
         .unwrap();
-    assert_eq!(snapshot.latest.as_ref(), records.last());
-    let display = crate::session_goal::display::recovery_metadata(
-        &session,
-        snapshot.latest.as_ref(),
-        None,
-        "now",
-    )
-    .unwrap();
-    assert_eq!(display["goalId"], "R55");
-    assert_eq!(display["state"], "open");
-    assert!(display.get("requirements").is_none());
+        assert_eq!(display["goalId"], "R55");
+        assert_eq!(display["state"], "open");
+        assert!(display.get("requirements").is_none());
+    }
     let mut marker = json!({"kind":"native_session_goal_owner","protocol":2,
         "host":"claude","sessionKey":session.key,"original":owner,
         "previousOwnerRecordSha256":owner["sha256"],"baseDecisionSha256":null,
         "pending":null,"request":null});
     marker["sha256"] = json!(crate::evidence::hash::value(&marker));
     std::fs::write(session.root.join("owner.json"), marker.to_string()).unwrap();
-    let corrected_protocol = session
-        .recovery_snapshot(crate::session_goal::native::Access::ReadExisting)
-        .unwrap()
-        .unwrap();
-    assert_eq!(corrected_protocol.latest.as_ref(), records.last());
+    let corrected_protocol = probe_owner_snapshot(&session, probe, 2);
+    first.unwrap().unwrap();
+    snapshot.unwrap().unwrap();
+    assert_eq!(
+        corrected_protocol.unwrap().unwrap().latest.as_ref(),
+        records.last()
+    );
+}
+
+fn probe_owner_snapshot(
+    session: &crate::session_goal::native::Session,
+    enabled: bool,
+    protocol: usize,
+) -> Result<Option<crate::session_goal::native::RecoverySnapshot>, String> {
+    let trace = enabled.then(crate::session_goal::recovery_diagnostic::start);
+    let started = std::time::Instant::now();
+    let result = session.recovery_snapshot(crate::session_goal::native::Access::ReadExisting);
+    let elapsed = started.elapsed();
+    if let Some(trace) = trace {
+        eprintln!(
+            "recovery_owner_probe protocol={protocol} elapsed_ns={} result={:?} snapshot={:?}",
+            elapsed.as_nanos(),
+            result.as_ref().map(Option::is_some),
+            trace.finish()
+        );
+    }
+    result
 }
 
 #[test]

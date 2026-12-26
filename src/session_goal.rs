@@ -298,8 +298,10 @@ struct RecoveryFold {
     fingerprint: Option<(usize, String)>,
 }
 
-fn recovery_time(started: Instant) -> Result<(), String> {
+fn recovery_time(started: Instant, _checkpoint: &'static str) -> Result<(), String> {
     if started.elapsed() > RECOVERY_BUDGET {
+        #[cfg(test)]
+        recovery_diagnostic::budget_refusal(_checkpoint);
         return Err("native recovery Goal read exceeded its 750 ms cooperative budget".into());
     }
     Ok(())
@@ -341,13 +343,23 @@ fn recovery_recheck(
     started: Instant,
     expected: &Option<(usize, String)>,
 ) -> Result<(), String> {
-    recovery_time(started)?;
+    recovery_time(started, "beforeRecheckAcquire")?;
+    #[cfg(test)]
+    let acquire = recovery_diagnostic::timer(recovery_diagnostic::Phase::RecheckAcquire);
     let bytes = recovery_bytes(root)?;
-    recovery_time(started)?;
+    #[cfg(test)]
+    drop(acquire);
+    recovery_time(started, "afterRecheckAcquire")?;
+    #[cfg(test)]
+    let digest = recovery_diagnostic::timer(recovery_diagnostic::Phase::RecheckRawDigest);
     let observed = bytes
         .as_ref()
         .map(|data| (data.len(), crate::evidence::hash::bytes(data)));
-    recovery_time(started)?;
+    #[cfg(test)]
+    drop(digest);
+    recovery_time(started, "afterRecheckRawDigest")?;
+    #[cfg(test)]
+    let _compare = recovery_diagnostic::timer(recovery_diagnostic::Phase::RecheckCompare);
     if &observed != expected {
         return Err("native Goal owner and journal snapshot is inconsistent; retry".into());
     }
@@ -365,7 +377,7 @@ fn recovery_fold(
     let bytes = recovery_bytes(root)?;
     #[cfg(test)]
     drop(acquire_timer);
-    recovery_time(started)?;
+    recovery_time(started, "afterFirstAcquire")?;
     let Some(bytes) = bytes else {
         return Ok(RecoveryFold {
             latest: None,
@@ -374,8 +386,14 @@ fn recovery_fold(
     };
     #[cfg(test)]
     recovery_diagnostic::input_bytes(bytes.len());
-    let digest = fingerprint.then(|| (bytes.len(), crate::evidence::hash::bytes(&bytes)));
-    recovery_time(started)?;
+    let digest = fingerprint.then(|| {
+        #[cfg(test)]
+        let _timer = recovery_diagnostic::timer(recovery_diagnostic::Phase::FirstRawDigest);
+        (bytes.len(), crate::evidence::hash::bytes(&bytes))
+    });
+    recovery_time(started, "afterFirstRawDigest")?;
+    #[cfg(test)]
+    let _record_fold = recovery_diagnostic::timer(recovery_diagnostic::Phase::RecordFold);
     let raw = std::str::from_utf8(&bytes)
         .map_err(|_| "native recovery Goal journal is not valid UTF-8")?;
     #[cfg(test)]

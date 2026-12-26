@@ -1,0 +1,35 @@
+name: Intel recovery timing comparison
+on:
+  push:
+    branches:
+      - integration/pair-r76-intel-recovery-20261226
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_DEV_OPT_LEVEL: '1'
+      CARGO_PROFILE_TEST_OPT_LEVEL: '1'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Compare the two exact sources on this Intel host
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          rustup toolchain install 1.75.0 --profile minimal
+          python3 tooling/repository/ci/recovery-probe/compare.py
+      - name: Retain exact raw measurements and environment
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: intel-recovery-timings
+          path: ${{ runner.temp }}/intel-recovery-evidence/
+          if-no-files-found: error
+          retention-days: 7

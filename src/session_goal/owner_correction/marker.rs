@@ -411,20 +411,33 @@ pub(in crate::session_goal) fn recovery_snapshot(
     recovery_snapshot_inner(session, access, || {})
 }
 
+#[cfg(test)]
+use super::super::recovery_diagnostic::{timer as recovery_timer, Phase as RecoveryPhase};
+
 fn recovery_snapshot_inner(
     session: &Session,
     access: Access,
     after_fold: impl FnOnce(),
 ) -> Result<Option<native::RecoverySnapshot>, String> {
     let started = std::time::Instant::now();
+    #[cfg(test)]
+    let owner_load = recovery_timer(RecoveryPhase::OwnerLoad);
     let Some(value) = session.owner_value(access)? else {
         return Ok(None);
     };
-    super::super::recovery_time(started)?;
+    #[cfg(test)]
+    drop(owner_load);
+    super::super::recovery_time(started, "afterOwnerLoad")?;
+    #[cfg(test)]
+    let owner_resolve = recovery_timer(RecoveryPhase::OwnerResolve);
     let (owner, correction, goal) = if value["protocol"] == 2 {
         let marker = Marker::parse(session, &value)?;
         let mut observer = OwnershipFold::new(session, &marker.original);
+        #[cfg(test)]
+        drop(owner_resolve);
         let goal = super::super::recovery_fold(&session.root, started, &mut observer, true)?;
+        #[cfg(test)]
+        let _owner_finish = recovery_timer(RecoveryPhase::OwnerResolve);
         let resolved = finish(&marker, observer, goal.latest.as_ref())?;
         (
             resolved.owner,
@@ -436,19 +449,31 @@ fn recovery_snapshot_inner(
         if value.get("journalSessionKey").is_some() {
             return Err("native session Goal owner record names another session's journal that cannot be read".into());
         }
+        #[cfg(test)]
+        drop(owner_resolve);
         let goal = super::super::recovery_fold(&session.root, started, &mut LegacyObserver, true)?;
+        #[cfg(test)]
+        let _owner_finish = recovery_timer(RecoveryPhase::OwnerResolve);
         (owner(&value), None, goal)
     };
     after_fold();
-    super::super::recovery_time(started)?;
+    super::super::recovery_time(started, "afterFoldBeforeOwnerCompare")?;
+    #[cfg(test)]
+    let middle_compare = recovery_timer(RecoveryPhase::OwnerMiddleCompare);
     if session.owner_value(access)?.as_ref() != Some(&value) {
         return Err("native Goal owner and journal snapshot is inconsistent; retry".into());
     }
+    #[cfg(test)]
+    drop(middle_compare);
     super::super::recovery_recheck(&session.root, started, &goal.fingerprint)?;
+    #[cfg(test)]
+    let final_compare = recovery_timer(RecoveryPhase::OwnerFinalCompare);
     if session.owner_value(access)?.as_ref() != Some(&value) {
         return Err("native Goal owner and journal snapshot is inconsistent; retry".into());
     }
-    super::super::recovery_time(started)?;
+    #[cfg(test)]
+    drop(final_compare);
+    super::super::recovery_time(started, "afterFinalOwnerCompare")?;
     Ok(Some(native::RecoverySnapshot {
         owner,
         latest: goal.latest,
