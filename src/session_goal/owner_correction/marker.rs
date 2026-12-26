@@ -427,7 +427,7 @@ fn recovery_snapshot_inner(
     };
     #[cfg(test)]
     drop(owner_load);
-    super::super::recovery_time(started, "afterOwnerLoad")?;
+    super::super::recovery_time_at(started, "afterOwnerLoad")?;
     #[cfg(test)]
     let owner_resolve = recovery_timer(RecoveryPhase::OwnerResolve);
     let (owner, correction, goal) = if value["protocol"] == 2 {
@@ -457,7 +457,7 @@ fn recovery_snapshot_inner(
         (owner(&value), None, goal)
     };
     after_fold();
-    super::super::recovery_time(started, "afterFoldBeforeOwnerCompare")?;
+    super::super::recovery_time_at(started, "afterFoldBeforeOwnerCompare")?;
     #[cfg(test)]
     let middle_compare = recovery_timer(RecoveryPhase::OwnerMiddleCompare);
     if session.owner_value(access)?.as_ref() != Some(&value) {
@@ -473,7 +473,7 @@ fn recovery_snapshot_inner(
     }
     #[cfg(test)]
     drop(final_compare);
-    super::super::recovery_time(started, "afterFinalOwnerCompare")?;
+    super::super::recovery_time_at(started, "afterFinalOwnerCompare")?;
     Ok(Some(native::RecoverySnapshot {
         owner,
         latest: goal.latest,

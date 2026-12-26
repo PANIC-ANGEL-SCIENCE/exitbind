@@ -298,13 +298,20 @@ struct RecoveryFold {
     fingerprint: Option<(usize, String)>,
 }
 
-fn recovery_time(started: Instant, _checkpoint: &'static str) -> Result<(), String> {
+fn recovery_time(started: Instant) -> Result<(), String> {
     if started.elapsed() > RECOVERY_BUDGET {
-        #[cfg(test)]
-        recovery_diagnostic::budget_refusal(_checkpoint);
         return Err("native recovery Goal read exceeded its 750 ms cooperative budget".into());
     }
     Ok(())
+}
+
+fn recovery_time_at(started: Instant, _checkpoint: &'static str) -> Result<(), String> {
+    let result = recovery_time(started);
+    #[cfg(test)]
+    if result.is_err() {
+        recovery_diagnostic::budget_refusal(_checkpoint);
+    }
+    result
 }
 
 fn recovery_bytes(root: &Path) -> Result<Option<Vec<u8>>, String> {
@@ -343,13 +350,13 @@ fn recovery_recheck(
     started: Instant,
     expected: &Option<(usize, String)>,
 ) -> Result<(), String> {
-    recovery_time(started, "beforeRecheckAcquire")?;
+    recovery_time_at(started, "beforeRecheckAcquire")?;
     #[cfg(test)]
     let acquire = recovery_diagnostic::timer(recovery_diagnostic::Phase::RecheckAcquire);
     let bytes = recovery_bytes(root)?;
     #[cfg(test)]
     drop(acquire);
-    recovery_time(started, "afterRecheckAcquire")?;
+    recovery_time_at(started, "afterRecheckAcquire")?;
     #[cfg(test)]
     let digest = recovery_diagnostic::timer(recovery_diagnostic::Phase::RecheckRawDigest);
     let observed = bytes
@@ -357,7 +364,7 @@ fn recovery_recheck(
         .map(|data| (data.len(), crate::evidence::hash::bytes(data)));
     #[cfg(test)]
     drop(digest);
-    recovery_time(started, "afterRecheckRawDigest")?;
+    recovery_time_at(started, "afterRecheckRawDigest")?;
     #[cfg(test)]
     let _compare = recovery_diagnostic::timer(recovery_diagnostic::Phase::RecheckCompare);
     if &observed != expected {
@@ -377,7 +384,7 @@ fn recovery_fold(
     let bytes = recovery_bytes(root)?;
     #[cfg(test)]
     drop(acquire_timer);
-    recovery_time(started, "afterFirstAcquire")?;
+    recovery_time_at(started, "afterFirstAcquire")?;
     let Some(bytes) = bytes else {
         return Ok(RecoveryFold {
             latest: None,
@@ -391,7 +398,7 @@ fn recovery_fold(
         let _timer = recovery_diagnostic::timer(recovery_diagnostic::Phase::FirstRawDigest);
         (bytes.len(), crate::evidence::hash::bytes(&bytes))
     });
-    recovery_time(started, "afterFirstRawDigest")?;
+    recovery_time_at(started, "afterFirstRawDigest")?;
     #[cfg(test)]
     let _record_fold = recovery_diagnostic::timer(recovery_diagnostic::Phase::RecordFold);
     let raw = std::str::from_utf8(&bytes)
