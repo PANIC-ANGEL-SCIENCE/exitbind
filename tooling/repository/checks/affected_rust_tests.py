@@ -713,12 +713,13 @@ def discover(root, patch, storage_evidence=None):
                     if storage_evidence is not None:
                         related = resolved_chain(test, chain, edges) + resolved_chain(caller, lineage, edges)
                         reader = next((fn for fn in reversed(related) if "read_dir" in fn.code), caller)
-                        for parent in concrete_parents:
-                            if parent == directory or parent.startswith(directory + "/"):
-                                entries = [(caller, lineage[0])]
-                                if chain:
-                                    entries.append((test, chain[0]))
-                                note_storage_observation(observations[parent], signals, related, reader, entries)
+                        parents = [parent for parent in concrete_parents
+                                   if parent == directory or parent.startswith(directory + "/")]
+                        for parent in parents:
+                            note_storage_observation(
+                                observations[parent], signals, related, reader,
+                                ambiguous=len(parents) > 1,
+                            )
             for reader, helper_chain, (kind, found) in chains(test, edges, hits):
                 if kind == "source inventory":
                     if "assert_eq!" in test.code:
@@ -737,10 +738,10 @@ def discover(root, patch, storage_evidence=None):
                             signals.extend(directory_signals(test, helper_chain[0]))
                         related = resolved_chain(test, helper_chain, edges)
                         for directory in found:
-                            entries = [(reader, "read_dir")]
-                            if helper_chain:
-                                entries.append((test, helper_chain[0]))
-                            note_storage_observation(observations[directory], signals, related, reader, entries)
+                            note_storage_observation(
+                                observations[directory], signals, related, reader,
+                                ambiguous=len(found) > 1,
+                            )
             if not reasons:
                 continue
             rank = max(score for score, *_ in reasons)
@@ -761,7 +762,7 @@ def discover(root, patch, storage_evidence=None):
             }
             candidates.append(candidate)
             if storage_evidence is not None:
-                storage_evidence[(target, candidate["test"], candidate["path"])] = observations
+                storage_evidence[candidate_row(candidate)] = observations
     return {
         "patch_sha256": hashlib.sha256(patch.encode()).hexdigest(),
         "writers": [
@@ -793,19 +794,72 @@ def resolved_chain(start, names, edges):
     return result
 
 
-def compares_two_directory_values(function, entry_call):
-    _, names = directory_flows(function, entry_call)
-    for call in CALL.finditer(function.code):
-        if call[1] != "assert_eq" or not call[2]:
+def connected_byte_read(expression, directory_names, bindings_by_name):
+    code = mask(expression)
+    closures = set(re.findall(r"\|\s*(\w+)\s*\|", code))
+    for read in re.finditer(r"\b(?:fs::read|fs::read_to_string|read_to_end|read_to_string)\s*\(", code):
+        args = arguments(expression, read.end() - 1)
+        if not args:
             continue
-        args = arguments(function.body, call.end() - 1)
-        if len(args) >= 2 and all(depends_on(arg, names) for arg in args[:2]):
-            return True
+        for value in referenced_text(args[0], bindings_by_name):
+            if depends_on(value, directory_names):
+                return True
+            if closures and depends_on(expression, directory_names) and depends_on(value, closures):
+                return True
     return False
 
 
-def note_storage_observation(observation, signals, related, reader, entries):
+def byte_flow(function, entry_call, helper_returns_bytes):
+    flows, directory_names = directory_flows(function, entry_call)
+    bindings_by_name = dict(bindings(function))
+    byte_names = {entry_call} if helper_returns_bytes else set()
+    while True:
+        found = set(byte_names)
+        for name, expression in flows:
+            direct_read = connected_byte_read(expression, directory_names, bindings_by_name)
+            projects_values = re.search(r"\.(?:len|count|file_name|path|keys)\s*\(", mask(expression))
+            if direct_read or (depends_on(expression, byte_names) and not projects_values):
+                found.add(name)
+        if found == byte_names:
+            return directory_names, byte_names, bindings_by_name
+        byte_names = found
+
+
+def compares_directory_bytes(related):
+    path = []
+    for function in related:
+        if not path or path[-1] != function:
+            path.append(function)
+    helper_returns_bytes = False
+    for index in reversed(range(len(path))):
+        function = path[index]
+        entry_call = path[index + 1].name if index + 1 < len(path) else "read_dir"
+        directory_names, byte_names, bindings_by_name = byte_flow(function, entry_call, helper_returns_bytes)
+        for call in CALL.finditer(function.code):
+            if call[1] != "assert_eq" or not call[2]:
+                continue
+            args = arguments(function.body, call.end() - 1)
+            if len(args) >= 2 and all(
+                not re.search(r"\.(?:len|count|file_name|path|keys)\s*\(", mask(arg))
+                and (depends_on(arg, byte_names) or connected_byte_read(arg, directory_names, bindings_by_name))
+                for arg in args[:2]
+            ):
+                return True
+        tail = function.body.rsplit(";", 1)[-1]
+        projects_values = re.search(r"\.(?:len|count|file_name|path|keys)\s*\(", mask(tail))
+        helper_returns_bytes = (
+            connected_byte_read(tail, directory_names, bindings_by_name)
+            or (depends_on(tail, byte_names) and not projects_values)
+        )
+    return False
+
+
+def note_storage_observation(observation, signals, related, reader, ambiguous=False):
     """Retain possible obligations without changing the ranked selection."""
+    if ambiguous:
+        observation["kinds"].add("reader intent unclear")
+        observation["readers"].add((reader.path, reader.line, reader.name))
+        return
     reasons = {reason for _, reason in signals}
     kinds = set()
     if "selects an entry from the directory" in reasons:
@@ -815,28 +869,35 @@ def note_storage_observation(observation, signals, related, reader, entries):
     if any("entry count" in reason or "presence or absence" in reason for reason in reasons):
         kinds.add("entry count or presence")
     if "compares directory-derived state" in reasons:
-        reads_bytes = any(re.search(r"\b(?:fs::read|fs::read_to_string|read_to_end|read_to_string)\s*\(", fn.code) for fn in related)
-        compares_values = any(compares_two_directory_values(fn, call) for fn, call in entries)
-        kinds.add("byte comparison" if reads_bytes and compares_values else "state comparison")
+        kinds.add("byte comparison" if compares_directory_bytes(related) else "state comparison")
     observation["kinds"].update(kinds or {"reader intent unclear"})
     observation["readers"].add((reader.path, reader.line, reader.name))
+
+
+def candidate_row(candidate):
+    return (candidate["target"], candidate["test"], candidate["path"], candidate["line"],
+            tuple(candidate["required_features"]))
+
+
+def candidate_selector(candidate):
+    return candidate["target"], candidate["test"], tuple(candidate["required_features"])
 
 
 def storage_groups(result, storage_evidence):
     groups = defaultdict(list)
     for candidate in result["candidates"]:
-        key = (candidate["target"], candidate["test"], candidate["path"])
-        for directory, observation in storage_evidence.get(key, {}).items():
+        for directory, observation in storage_evidence.get(candidate_row(candidate), {}).items():
             groups[directory].append((candidate, observation))
     grouped = set()
     questions = []
     for directory, entries in sorted(groups.items()):
-        if len(entries) < 2:
+        selectors = {candidate_selector(item) for item, _ in entries}
+        if len(selectors) < 2:
             continue
         writers = [writer for writer in result["writers"] if matches_directory(directory, writer["output"].rsplit("/", 1)[0])]
         if not writers:
             continue
-        grouped.update((item["target"], item["test"], item["path"]) for item, _ in entries)
+        grouped.update(selectors)
         questions.append((directory, entries, writers[0]))
     return questions, grouped
 
@@ -844,30 +905,34 @@ def storage_groups(result, storage_evidence):
 def print_storage_questions(result, storage_evidence):
     questions, grouped = storage_groups(result, storage_evidence)
     for directory, entries, writer in questions[:QUESTION_LIMIT]:
-        print(f"Shared storage question for {directory} ({len(entries)} candidate tests)")
+        count = len({candidate_selector(item) for item, _ in entries})
+        print(f"Shared storage question for {directory} ({count} candidate tests)")
         print(f'  Writer example: {writer["source"]} {writer["function"]} writes {writer["output"]}')
         print("  Check: keep the selected ledger/file bytes and exact directory layout fixed; change only companion/neighbor bytes.")
         print("  Which readers select a particular file, and which comparisons must notice changed bytes?")
         chosen = set()
-        for kind in ("selection", "byte comparison", "entry count or presence", "parsing"):
+        for kind in ("selection", "byte comparison", "entry count or presence", "parsing", "reader intent unclear"):
             examples = [(item, observation) for item, observation in entries if kind in observation["kinds"]]
             if not examples:
                 continue
-            examples.sort(key=lambda entry: (entry[0]["test"] in chosen, len(entry[1]["kinds"])))
+            examples.sort(key=lambda entry: (candidate_selector(entry[0]) in chosen, len(entry[1]["kinds"])))
             item, observation = examples[0]
-            chosen.add(item["test"])
+            chosen.add(candidate_selector(item))
             reader_path, reader_line, reader_name = sorted(observation["readers"])[0]
-            print(f'  Possible {kind} ({len(examples)} tests): {item["target"]} {item["test"]} ({item["path"]}:{item["line"]})')
+            count = len({candidate_selector(item) for item, _ in examples})
+            print(f'  Possible {kind} ({count} tests): {item["target"]} {item["test"]} ({item["path"]}:{item["line"]})')
             print(f"    Reader: {reader_path}:{reader_line} {reader_name}; inspect its assertions and callers.")
         both = [(item, observation) for item, observation in entries
                 if {"selection", "byte comparison"} <= observation["kinds"]]
         if both:
             item, observation = both[0]
-            print(f'  Both selection and byte comparison ({len(both)} tests): {item["target"]} {item["test"]} ({item["path"]}:{item["line"]})')
+            count = len({candidate_selector(item) for item, _ in both})
+            print(f'  Both selection and byte comparison ({count} tests): {item["target"]} {item["test"]} ({item["path"]}:{item["line"]})')
         print("  Categories can overlap. Reader intent and the effect on each assertion require inspection.")
         print("  These are source clues, not verdicts. Use --full for every candidate, reason and helper chain.")
     if grouped:
-        print(f"Shared questions cover {len(grouped)} unique candidates; {len(result['candidates']) - len(grouped)} remain outside those questions.")
+        total = len({candidate_selector(item) for item in result["candidates"]})
+        print(f"Shared questions cover {len(grouped)} unique candidates; {total - len(grouped)} remain outside those questions.")
         if len(questions) > QUESTION_LIMIT:
             print(f"{len(questions) - QUESTION_LIMIT} more shared directories are included in --full.")
 
@@ -878,13 +943,14 @@ def print_storage_membership(result, storage_evidence):
         return
     print("Shared storage membership (individual readers appear with their candidate below)")
     for directory, entries, _ in questions:
-        print(f"  {directory}: {len(entries)} unique candidate tests")
-    print(f"  {len(grouped)} unique candidates in shared directories; {len(result['candidates']) - len(grouped)} outside them.")
+        count = len({candidate_selector(item) for item, _ in entries})
+        print(f"  {directory}: {count} unique candidate tests")
+    total = len({candidate_selector(item) for item in result["candidates"]})
+    print(f"  {len(grouped)} unique candidates in shared directories; {total - len(grouped)} outside them.")
 
 
 def print_storage_observations(candidate, storage_evidence):
-    key = (candidate["target"], candidate["test"], candidate["path"])
-    for directory, observation in sorted(storage_evidence.get(key, {}).items()):
+    for directory, observation in sorted(storage_evidence.get(candidate_row(candidate), {}).items()):
         kinds = ", ".join(sorted(observation["kinds"]))
         readers = ", ".join(f"{path}:{line} {name}" for path, line, name in sorted(observation["readers"]))
         print(f"  Possible obligations for {directory}: {kinds}; reader {readers}")
@@ -927,6 +993,7 @@ def main():
     except (OSError, UnicodeError, ValueError) as error:
         parser.exit(1, f"affected Rust tests: {error}\n")
     total = len(result["candidates"])
+    total_selectors = len({candidate_selector(item) for item in result["candidates"]})
     if not args.json and not args.full:
         print_storage_questions(result, storage_evidence)
     elif not args.json:
@@ -951,7 +1018,8 @@ def main():
             print_storage_observations(item, storage_evidence)
     if not result["candidates"]:
         print("No candidates found by the source scan.")
-    print(f'{len(result["candidates"])}/{total} candidates shown. Use --full for all results.')
+    shown_selectors = {candidate_selector(item) for item in result["candidates"]}
+    print(f'{len(shown_selectors)}/{total_selectors} candidates shown. Use --full for all results.')
     print("Skipped scope")
     for scope in result["skipped_scope"]:
         print(f"  {scope}")

@@ -195,6 +195,159 @@ fn parse_and_compare_other_file() {
         self.assertIn("parsing", full)
         self.assertNotIn("byte comparison", full)
 
+    def test_unrelated_byte_read_does_not_turn_path_comparison_into_snapshot(self):
+        (self.root / "tests/readers.rs").write_text('''
+#[test]
+fn compare_names_and_read_other_file() {
+    let unrelated = fs::read("other/place").unwrap();
+    let before = fs::read_dir(".exitbind/runs").unwrap()
+        .map(|entry| entry.unwrap().file_name()).collect();
+    let after = fs::read_dir(".exitbind/runs").unwrap()
+        .map(|entry| entry.unwrap().file_name()).collect();
+    assert_eq!(before, after);
+    assert!(!unrelated.is_empty());
+}
+#[test]
+fn count_entries() {
+    let entries = fs::read_dir(".exitbind/runs").unwrap();
+    assert_eq!(entries.count(), 1);
+}
+''')
+        short = self.scan()
+        full = self.scan("--full")
+        self.assertIn("Possible obligations for .exitbind/runs: state comparison", full)
+        self.assertNotIn("byte comparison", full)
+        self.assertNotIn("Possible byte comparison", short)
+
+        (self.root / "tests/readers.rs").write_text('''
+fn all_bytes() -> Vec<Vec<u8>> {
+    let entries = fs::read_dir(".exitbind/runs").unwrap()
+        .map(|entry| fs::read(entry.unwrap().path()).unwrap()).collect();
+    entries
+}
+#[test]
+fn compare_counts() {
+    let before = all_bytes();
+    let after = all_bytes();
+    assert_eq!(before.len(), after.len());
+}
+''')
+        full = self.scan("--full")
+        self.assertIn("Possible obligations for .exitbind/runs: state comparison", full)
+        self.assertNotIn("byte comparison", full)
+
+    def test_cfg_rows_keep_their_evidence_and_count_selectors(self):
+        writer = '''fn write_neighbors() {
+    std::fs::write("alpha/runs/neighbor", b"x").unwrap();
+    std::fs::write("beta/runs/neighbor", b"x").unwrap();
+}
+'''
+        (self.root / "src/storage.rs").write_text(writer)
+        self.patch.write_text("--- a/src/storage.rs\n+++ b/src/storage.rs\n@@ -1,0 +1,4 @@\n" +
+                              "".join("+" + line + "\n" for line in writer.splitlines()))
+        variants = [
+            '''#[cfg(unix)]
+#[test]
+fn shared_name() {
+    let entries = std::fs::read_dir("alpha/runs").unwrap();
+    assert_eq!(entries.count(), 1);
+}
+''',
+            '''#[cfg(windows)]
+#[test]
+fn shared_name() {
+    let entries = std::fs::read_dir("beta/runs").unwrap();
+    assert_eq!(entries.count(), 1);
+}
+''',
+        ]
+        distinct = '''#[test]
+fn alpha_only() {
+    let entries = std::fs::read_dir("alpha/runs").unwrap();
+    assert_eq!(entries.count(), 1);
+}
+#[test]
+fn beta_only() {
+    let entries = std::fs::read_dir("beta/runs").unwrap();
+    assert_eq!(entries.count(), 1);
+}
+'''
+        for ordered in (variants, list(reversed(variants))):
+            source = "".join(ordered) + distinct
+            (self.root / "tests/readers.rs").write_text(source)
+            short = self.scan()
+            full = self.scan("--full")
+            data = json.loads(self.scan("--full", "--json"))
+            self.assertEqual(data["total_candidates"], 4)
+            self.assertIn("Shared questions cover 3 unique candidates; 0 remain", short)
+            self.assertIn("3 unique candidates in shared directories; 0 outside them", full)
+            self.assertIn("3/3 candidates shown", short)
+            self.assertIn("3/3 candidates shown", full)
+            for directory in ("alpha/runs", "beta/runs"):
+                self.assertIn(f"Shared storage question for {directory} (2 candidate tests)", short)
+                self.assertIn(f"{directory}: 2 unique candidate tests", full)
+            lines = source.splitlines()
+            for row in (item for item in data["candidates"] if item["test"] == "shared_name"):
+                line = row["line"]
+                directory = "alpha/runs" if "alpha/runs" in lines[line] else "beta/runs"
+                marker = f"readers shared_name (tests/readers.rs:{line}, features: none)"
+                section = full.split(marker, 1)[1].split("\nreaders ", 1)[0]
+                self.assertIn(f"Possible obligations for {directory}", section)
+                other = "beta/runs" if directory == "alpha/runs" else "alpha/runs"
+                self.assertNotIn(f"Possible obligations for {other}", section)
+
+        (self.root / "tests/readers.rs").write_text("".join(variants))
+        self.assertNotIn("Shared storage question", self.scan())
+
+        feature_variants = ("".join(variants) + distinct).replace(
+            "#[cfg(unix)]", '#[cfg(feature = "a")]'
+        ).replace("#[cfg(windows)]", '#[cfg(feature = "b")]')
+        (self.root / "tests/readers.rs").write_text(feature_variants)
+        self.assertIn("4/4 candidates shown", self.scan("--full"))
+
+    def test_distinct_read_directories_keep_their_membership_uncertain(self):
+        writer = '''fn write_neighbors() {
+    std::fs::write("alpha/runs/neighbor", b"x").unwrap();
+    std::fs::write("beta/runs/neighbor", b"x").unwrap();
+}
+'''
+        (self.root / "src/storage.rs").write_text(writer)
+        self.patch.write_text("--- a/src/storage.rs\n+++ b/src/storage.rs\n@@ -1,0 +1,4 @@\n" +
+                              "".join("+" + line + "\n" for line in writer.splitlines()))
+        (self.root / "tests/readers.rs").write_text('''
+#[test]
+fn dual_reader() {
+    let alpha_entries = fs::read_dir("alpha/runs").unwrap();
+    let selected = alpha_entries.filter_map(Result::ok).find(|entry| entry.path().is_file());
+    assert!(selected.is_some());
+    let beta_before = fs::read_dir("beta/runs").unwrap()
+        .map(|entry| fs::read(entry.unwrap().path()).unwrap()).collect();
+    let beta_after = fs::read_dir("beta/runs").unwrap()
+        .map(|entry| fs::read(entry.unwrap().path()).unwrap()).collect();
+    assert_eq!(beta_before, beta_after);
+}
+#[test]
+fn alpha_count() {
+    let entries = fs::read_dir("alpha/runs").unwrap();
+    assert_eq!(entries.count(), 1);
+}
+#[test]
+fn beta_count() {
+    let entries = fs::read_dir("beta/runs").unwrap();
+    assert_eq!(entries.count(), 1);
+}
+''')
+        short = self.scan()
+        full = self.scan("--full")
+        self.assertIn("Shared questions cover 3 unique candidates; 0 remain", short)
+        self.assertEqual(short.count("Possible reader intent unclear"), 2)
+        self.assertNotIn("Both selection and byte comparison", short)
+        section = full.split("readers dual_reader (", 1)[1].split("\nreaders ", 1)[0]
+        for directory in ("alpha/runs", "beta/runs"):
+            self.assertIn(f"Possible obligations for {directory}: reader intent unclear", section)
+        self.assertNotIn("byte comparison", section)
+        self.assertNotIn("selection", section.split("Possible obligations for ", 1)[1])
+
 
 if __name__ == "__main__":
     unittest.main()
