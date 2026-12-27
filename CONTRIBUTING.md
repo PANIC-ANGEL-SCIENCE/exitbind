@@ -179,6 +179,14 @@ still determines which targets run. To inspect an exported source tree,
 give `tooling/repository/checks/affected_rust_tests.py` the tree's
 `--root` and its `--patch`. Use `--full --json` to save all candidates.
 
+When several readers may depend on the same storage directory, the short
+view presents a shared question, a writer and examples of different possible
+assertions. The examples are source clues that need inspection, including
+the caller and its assertions. `--full` retains every candidate and shows
+possible obligations alongside its existing reasons and helper chains. A
+candidate can have more than one obligation. JSON retains the original
+selection and fields for structured consumers.
+
 Run every target a change affects, each with the features it needs:
 
 ```sh

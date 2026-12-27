@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.31.38
+
+Release: https://github.com/PANIC-ANGEL-SCIENCE/exitbind/releases/tag/v0.31.38 — the tag sits on this entry's release commit, and the page lists its assets once they are published.
+
+- Present shared storage questions and possible exceptions in affected Rust test discovery while retaining each candidate and its existing evidence.
+
 ## 0.31.37
 
 Release: https://github.com/PANIC-ANGEL-SCIENCE/exitbind/releases/tag/v0.31.37 — the tag sits on this entry's release commit, and the page lists its assets once they are published.

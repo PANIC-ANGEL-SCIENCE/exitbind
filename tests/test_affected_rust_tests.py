@@ -1,0 +1,200 @@
+"""Exercise storage questions with distinct reader obligations."""
+
+import json
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+
+SCANNER = Path(__file__).resolve().parents[1] / "tooling/repository/checks/affected_rust_tests.py"
+
+WRITER = '''fn write_companion() {
+    fs::write(".exitbind/runs/work.companion", b"changed").unwrap();
+}
+'''
+PATCH = '''--- a/src/storage.rs
++++ b/src/storage.rs
+@@ -1,0 +1,3 @@
++fn write_companion() {
++    fs::write(".exitbind/runs/work.companion", b"changed").unwrap();
++}
+'''
+READERS = '''
+fn select_file() -> PathBuf {
+    let selected = fs::read_dir(".exitbind/runs").unwrap()
+        .find(|entry| entry.as_ref().unwrap().path().is_file()).unwrap().unwrap().path();
+    selected
+}
+
+fn all_bytes() -> Vec<Vec<u8>> {
+    let entries = fs::read_dir(".exitbind/runs").unwrap()
+        .map(|entry| fs::read(entry.unwrap().path()).unwrap()).collect();
+    entries
+}
+
+fn middle() -> Vec<Vec<u8>> { all_bytes() }
+fn renamed() -> Vec<Vec<u8>> { middle() }
+
+fn ledger_snapshot_decoy() -> usize { 42 }
+
+#[test]
+fn selection() {
+    let chosen = select_file();
+    assert!(chosen.is_some());
+}
+
+#[test]
+fn unchanged_bytes() {
+    let before = renamed();
+    assert_eq!(before, renamed());
+}
+
+#[test]
+fn both_obligations() {
+    let chosen = fs::read_dir(".exitbind/runs").unwrap()
+        .find(|entry| entry.as_ref().unwrap().path().is_file()).unwrap().unwrap().path();
+    let before = fs::read(&chosen).unwrap();
+    assert_eq!(fs::read(&chosen).unwrap(), before);
+}
+
+#[test]
+fn caller_to_change() {
+    let before = all_bytes();
+    assert_eq!(before.len(), 1);
+}
+
+#[test]
+fn unrelated_decoy() {
+    assert_eq!(ledger_snapshot_decoy(), 42);
+}
+'''
+
+
+class StorageQuestions(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        (self.root / "src").mkdir()
+        (self.root / "tests").mkdir()
+        (self.root / "Cargo.toml").write_text(
+            '[package]\nname = "fixture"\nversion = "0.1.0"\n'
+            'autotests = false\nautobins = false\n'
+            '[[test]]\nname = "readers"\npath = "tests/readers.rs"\n'
+        )
+        (self.root / "src/storage.rs").write_text(WRITER)
+        (self.root / "tests/readers.rs").write_text(READERS)
+        self.patch = self.root / "change.patch"
+        self.patch.write_text(PATCH)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def scan(self, *args):
+        return subprocess.run(
+            ["python3", "-B", str(SCANNER), "--root", str(self.root),
+             "--patch", str(self.patch), *args],
+            check=True, capture_output=True, text=True,
+        ).stdout
+
+    def test_group_and_indirect_reader_keep_obligations(self):
+        short = self.scan()
+        full = self.scan("--full")
+        data = json.loads(self.scan("--full", "--json"))
+        self.assertIn("Shared storage question for .exitbind/runs", short)
+        self.assertIn("exact directory layout fixed", short)
+        self.assertIn("companion/neighbor bytes", short)
+        self.assertIn("Both selection and byte comparison", short)
+        self.assertIn("unchanged_bytes", full)
+        self.assertIn("middle -> all_bytes", full)
+        self.assertIn("byte comparison; reader tests/readers.rs", full)
+        self.assertIn("byte comparison, selection", full)
+        self.assertNotIn("unrelated_decoy", full)
+        names = [candidate["test"] for candidate in data["candidates"]]
+        self.assertEqual(len(names), len(set(names)))
+        self.assertIn("both_obligations", names)
+        self.assertNotIn("unrelated_decoy", names)
+
+    def test_changed_assertion_revises_only_its_advisory_obligation(self):
+        before = self.scan("--full")
+        source = (self.root / "tests/readers.rs").read_text()
+        (self.root / "tests/readers.rs").write_text(
+            source.replace("assert_eq!(before.len(), 1);", "assert_eq!(before, all_bytes());")
+        )
+        after = self.scan("--full")
+
+        def row(text, name):
+            lines = text.splitlines()
+            start = next(i for i, line in enumerate(lines) if line.startswith("readers " + name + " "))
+            end = next((i for i in range(start + 1, len(lines)) if not lines[i].startswith("  ")), len(lines))
+            return "\n".join(lines[start:end])
+
+        self.assertIn("entry count or presence", row(before, "caller_to_change"))
+        self.assertIn("byte comparison", row(after, "caller_to_change"))
+        self.assertNotIn("entry count or presence", row(after, "caller_to_change"))
+        for name in ("selection", "unchanged_bytes", "both_obligations"):
+            self.assertEqual(row(before, name), row(after, name))
+
+    def test_single_reader_proceeds_without_shared_question(self):
+        (self.root / "tests/readers.rs").write_text('''
+fn single() {
+    let selected = fs::read_dir(".exitbind/runs").unwrap().find(|e| e.is_ok());
+    assert!(selected.is_some());
+}
+#[test]
+fn only_reader() { single(); }
+''')
+        short = self.scan()
+        self.assertIn("only_reader", short)
+        self.assertNotIn("Shared storage question", short)
+
+    def test_many_directories_are_bounded_and_reconciled_in_full(self):
+        writer_lines = []
+        reader_lines = []
+        for index in range(3):
+            directory = f"store{index}/runs"
+            writer_lines.append(f'    fs::write("{directory}/companion", b"x").unwrap();')
+            reader_lines.append(f'''
+fn snapshot{index}() -> Vec<Vec<u8>> {{
+    let entries = fs::read_dir("{directory}").unwrap()
+        .map(|entry| fs::read(entry.unwrap().path()).unwrap()).collect();
+    entries
+}}
+#[test]
+fn count{index}() {{ assert_eq!(snapshot{index}().len(), 1); }}
+#[test]
+fn compare{index}() {{ let before = snapshot{index}(); assert_eq!(before, snapshot{index}()); }}
+''')
+        writer = "fn write_all() {\n" + "\n".join(writer_lines) + "\n}\n"
+        (self.root / "src/storage.rs").write_text(writer)
+        (self.root / "tests/readers.rs").write_text("\n".join(reader_lines))
+        self.patch.write_text("--- a/src/storage.rs\n+++ b/src/storage.rs\n@@ -1,0 +1,5 @@\n" +
+                              "".join("+" + line + "\n" for line in writer.splitlines()))
+        short = self.scan()
+        full = self.scan("--full")
+        self.assertEqual(short.count("Shared storage question for"), 2)
+        self.assertIn("1 more shared directories", short)
+        self.assertIn("6 unique candidates in shared directories; 0 outside them", full)
+        for index in range(3):
+            self.assertIn(f"store{index}/runs: 2 unique candidate tests", full)
+            self.assertEqual(full.count(f"Possible obligations for store{index}/runs"), 2)
+
+    def test_unrelated_file_comparison_does_not_become_a_byte_snapshot(self):
+        (self.root / "tests/readers.rs").write_text('''
+#[test]
+fn parse_and_compare_other_file() {
+    let unrelated = fs::read("other").unwrap();
+    let ledger = fs::read_dir(".exitbind/runs").unwrap()
+        .map(|entry| fs::read(entry.unwrap().path()).unwrap()).collect();
+    let parsed = from_slice(ledger);
+    assert_eq!(parsed, "expected");
+    assert_eq!(unrelated, fs::read("other").unwrap());
+}
+''')
+        full = self.scan("--full")
+        self.assertIn("parsing", full)
+        self.assertNotIn("byte comparison", full)
+
+
+if __name__ == "__main__":
+    unittest.main()

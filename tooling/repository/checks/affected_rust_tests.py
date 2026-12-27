@@ -38,6 +38,7 @@ WRITE_APIS = {
     "std::fs::rename": 1,
 }
 DISPLAY_LIMIT = 10
+QUESTION_LIMIT = 2
 
 
 def mask(text):
@@ -609,7 +610,7 @@ def checked_source_root(root):
     return root
 
 
-def discover(root, patch):
+def discover(root, patch, storage_evidence=None):
     root = checked_source_root(root)
     changed, fragments = changed_lines(patch)
     manifest = tomllib.loads((root / "Cargo.toml").read_text())
@@ -696,6 +697,7 @@ def discover(root, patch):
             if not test.is_test:
                 continue
             reasons = []
+            observations = defaultdict(lambda: {"kinds": set(), "readers": set()})
             if any(test.line <= n <= test.end for n in changed.get(test.path, ())):
                 reasons.append((100, "changed test body", []))
             for _, chain, path in chains(test, edges, changed_helpers):
@@ -708,6 +710,15 @@ def discover(root, patch):
                     compares = any(reason == "compares directory-derived state" for _, reason in signals)
                     reason = "compares a recursive directory snapshot" if compares else "reads a recursive directory snapshot"
                     reasons.append((72 if compares else 54, f"{directory}: {reason}", [*chain, *lineage]))
+                    if storage_evidence is not None:
+                        related = resolved_chain(test, chain, edges) + resolved_chain(caller, lineage, edges)
+                        reader = next((fn for fn in reversed(related) if "read_dir" in fn.code), caller)
+                        for parent in concrete_parents:
+                            if parent == directory or parent.startswith(directory + "/"):
+                                entries = [(caller, lineage[0])]
+                                if chain:
+                                    entries.append((test, chain[0]))
+                                note_storage_observation(observations[parent], signals, related, reader, entries)
             for reader, helper_chain, (kind, found) in chains(test, edges, hits):
                 if kind == "source inventory":
                     if "assert_eq!" in test.code:
@@ -720,12 +731,22 @@ def discover(root, patch):
                 else:
                     rank, reason = directory_priority(test, reader, helper_chain)
                     reasons.append((rank, f"{', '.join(found)}: {reason}", list(helper_chain)))
+                    if storage_evidence is not None:
+                        signals = directory_signals(reader, "read_dir")
+                        if helper_chain:
+                            signals.extend(directory_signals(test, helper_chain[0]))
+                        related = resolved_chain(test, helper_chain, edges)
+                        for directory in found:
+                            entries = [(reader, "read_dir")]
+                            if helper_chain:
+                                entries.append((test, helper_chain[0]))
+                            note_storage_observation(observations[directory], signals, related, reader, entries)
             if not reasons:
                 continue
             rank = max(score for score, *_ in reasons)
             module = (*modules[test.path], *test.inline_module)
             required_features = sorted(set(features[test.path]) | set(test.inline_features) | set(FEATURE.findall(test.attrs)))
-            candidates.append({
+            candidate = {
                 "priority": rank,
                 "target": target,
                 "module": "::".join(module),
@@ -737,7 +758,10 @@ def discover(root, patch):
                     {"reason": reason, "helper_chain": chain}
                     for _, reason, chain in sorted(reasons, key=lambda item: (-item[0], item[1], item[2]))
                 ],
-            })
+            }
+            candidates.append(candidate)
+            if storage_evidence is not None:
+                storage_evidence[(target, candidate["test"], candidate["path"])] = observations
     return {
         "patch_sha256": hashlib.sha256(patch.encode()).hexdigest(),
         "writers": [
@@ -756,6 +780,114 @@ def discover(root, patch):
             "Symlinked Rust sources and files outside the selected source root.",
         ],
     }
+
+
+def resolved_chain(start, names, edges):
+    """Recover the functions along the uniquely resolved call path."""
+    result = [start]
+    for name in names:
+        callees = {callee for callee in edges[result[-1]] if callee.name == name}
+        if len(callees) != 1:
+            break
+        result.append(next(iter(callees)))
+    return result
+
+
+def compares_two_directory_values(function, entry_call):
+    _, names = directory_flows(function, entry_call)
+    for call in CALL.finditer(function.code):
+        if call[1] != "assert_eq" or not call[2]:
+            continue
+        args = arguments(function.body, call.end() - 1)
+        if len(args) >= 2 and all(depends_on(arg, names) for arg in args[:2]):
+            return True
+    return False
+
+
+def note_storage_observation(observation, signals, related, reader, entries):
+    """Retain possible obligations without changing the ranked selection."""
+    reasons = {reason for _, reason in signals}
+    kinds = set()
+    if "selects an entry from the directory" in reasons:
+        kinds.add("selection")
+    if "parses directory-derived bytes as records" in reasons:
+        kinds.add("parsing")
+    if any("entry count" in reason or "presence or absence" in reason for reason in reasons):
+        kinds.add("entry count or presence")
+    if "compares directory-derived state" in reasons:
+        reads_bytes = any(re.search(r"\b(?:fs::read|fs::read_to_string|read_to_end|read_to_string)\s*\(", fn.code) for fn in related)
+        compares_values = any(compares_two_directory_values(fn, call) for fn, call in entries)
+        kinds.add("byte comparison" if reads_bytes and compares_values else "state comparison")
+    observation["kinds"].update(kinds or {"reader intent unclear"})
+    observation["readers"].add((reader.path, reader.line, reader.name))
+
+
+def storage_groups(result, storage_evidence):
+    groups = defaultdict(list)
+    for candidate in result["candidates"]:
+        key = (candidate["target"], candidate["test"], candidate["path"])
+        for directory, observation in storage_evidence.get(key, {}).items():
+            groups[directory].append((candidate, observation))
+    grouped = set()
+    questions = []
+    for directory, entries in sorted(groups.items()):
+        if len(entries) < 2:
+            continue
+        writers = [writer for writer in result["writers"] if matches_directory(directory, writer["output"].rsplit("/", 1)[0])]
+        if not writers:
+            continue
+        grouped.update((item["target"], item["test"], item["path"]) for item, _ in entries)
+        questions.append((directory, entries, writers[0]))
+    return questions, grouped
+
+
+def print_storage_questions(result, storage_evidence):
+    questions, grouped = storage_groups(result, storage_evidence)
+    for directory, entries, writer in questions[:QUESTION_LIMIT]:
+        print(f"Shared storage question for {directory} ({len(entries)} candidate tests)")
+        print(f'  Writer example: {writer["source"]} {writer["function"]} writes {writer["output"]}')
+        print("  Check: keep the selected ledger/file bytes and exact directory layout fixed; change only companion/neighbor bytes.")
+        print("  Which readers select a particular file, and which comparisons must notice changed bytes?")
+        chosen = set()
+        for kind in ("selection", "byte comparison", "entry count or presence", "parsing"):
+            examples = [(item, observation) for item, observation in entries if kind in observation["kinds"]]
+            if not examples:
+                continue
+            examples.sort(key=lambda entry: (entry[0]["test"] in chosen, len(entry[1]["kinds"])))
+            item, observation = examples[0]
+            chosen.add(item["test"])
+            reader_path, reader_line, reader_name = sorted(observation["readers"])[0]
+            print(f'  Possible {kind} ({len(examples)} tests): {item["target"]} {item["test"]} ({item["path"]}:{item["line"]})')
+            print(f"    Reader: {reader_path}:{reader_line} {reader_name}; inspect its assertions and callers.")
+        both = [(item, observation) for item, observation in entries
+                if {"selection", "byte comparison"} <= observation["kinds"]]
+        if both:
+            item, observation = both[0]
+            print(f'  Both selection and byte comparison ({len(both)} tests): {item["target"]} {item["test"]} ({item["path"]}:{item["line"]})')
+        print("  Categories can overlap. Reader intent and the effect on each assertion require inspection.")
+        print("  These are source clues, not verdicts. Use --full for every candidate, reason and helper chain.")
+    if grouped:
+        print(f"Shared questions cover {len(grouped)} unique candidates; {len(result['candidates']) - len(grouped)} remain outside those questions.")
+        if len(questions) > QUESTION_LIMIT:
+            print(f"{len(questions) - QUESTION_LIMIT} more shared directories are included in --full.")
+
+
+def print_storage_membership(result, storage_evidence):
+    questions, grouped = storage_groups(result, storage_evidence)
+    if not questions:
+        return
+    print("Shared storage membership (individual readers appear with their candidate below)")
+    for directory, entries, _ in questions:
+        print(f"  {directory}: {len(entries)} unique candidate tests")
+    print(f"  {len(grouped)} unique candidates in shared directories; {len(result['candidates']) - len(grouped)} outside them.")
+
+
+def print_storage_observations(candidate, storage_evidence):
+    key = (candidate["target"], candidate["test"], candidate["path"])
+    for directory, observation in sorted(storage_evidence.get(key, {}).items()):
+        kinds = ", ".join(sorted(observation["kinds"]))
+        readers = ", ".join(f"{path}:{line} {name}" for path, line, name in sorted(observation["readers"]))
+        print(f"  Possible obligations for {directory}: {kinds}; reader {readers}")
 
 
 def worktree_patch(root, base):
@@ -790,10 +922,15 @@ def main():
     try:
         root = checked_source_root(args.root)
         patch = args.patch.read_text(encoding="utf-8") if args.patch else worktree_patch(root, args.base)
-        result = discover(root, patch)
+        storage_evidence = {} if not args.json else None
+        result = discover(root, patch, storage_evidence)
     except (OSError, UnicodeError, ValueError) as error:
         parser.exit(1, f"affected Rust tests: {error}\n")
     total = len(result["candidates"])
+    if not args.json and not args.full:
+        print_storage_questions(result, storage_evidence)
+    elif not args.json:
+        print_storage_membership(result, storage_evidence)
     if not args.full:
         result["candidates"] = result["candidates"][:DISPLAY_LIMIT]
     result["total_candidates"] = total
@@ -810,6 +947,8 @@ def main():
         for rationale in item["rationales"]:
             helpers = " -> ".join(rationale["helper_chain"])
             print(f'  {rationale["reason"]}' + (f' via {helpers}' if helpers else ""))
+        if args.full:
+            print_storage_observations(item, storage_evidence)
     if not result["candidates"]:
         print("No candidates found by the source scan.")
     print(f'{len(result["candidates"])}/{total} candidates shown. Use --full for all results.')
