@@ -39,6 +39,8 @@ WRITE_APIS = {
 }
 DISPLAY_LIMIT = 10
 QUESTION_LIMIT = 2
+BYTE_READ = re.compile(r"\b(?:fs::read|fs::read_to_string|read_to_end|read_to_string)\s*\(")
+VALUE_PROJECTION = re.compile(r"\.(?:len|count|file_name|path|keys)\s*\(")
 
 
 def mask(text):
@@ -797,7 +799,7 @@ def resolved_chain(start, names, edges):
 def connected_byte_read(expression, directory_names, bindings_by_name):
     code = mask(expression)
     closures = set(re.findall(r"\|\s*(\w+)\s*\|", code))
-    for read in re.finditer(r"\b(?:fs::read|fs::read_to_string|read_to_end|read_to_string)\s*\(", code):
+    for read in BYTE_READ.finditer(code):
         args = arguments(expression, read.end() - 1)
         if not args:
             continue
@@ -809,6 +811,25 @@ def connected_byte_read(expression, directory_names, bindings_by_name):
     return False
 
 
+def projects_byte_value(expression, byte_names):
+    """Find projections of byte values, excluding paths used to read them."""
+    code = mask(expression)
+    read_ends = []
+    for read in reversed(list(BYTE_READ.finditer(code))):
+        opening = read.end() - 1
+        closing = end_of(code, opening)
+        if closing is None:
+            return True
+        read_ends.append(closing)
+        code = code[:opening + 1] + re.sub(r"[^\n]", " ", code[opening + 1:closing]) + code[closing:]
+    for projection in VALUE_PROJECTION.finditer(code):
+        if not read_ends or any(end < projection.start() for end in read_ends):
+            return True
+        if depends_on(code[:projection.start()], byte_names):
+            return True
+    return False
+
+
 def byte_flow(function, entry_call, helper_returns_bytes):
     flows, directory_names = directory_flows(function, entry_call)
     bindings_by_name = dict(bindings(function))
@@ -817,8 +838,7 @@ def byte_flow(function, entry_call, helper_returns_bytes):
         found = set(byte_names)
         for name, expression in flows:
             direct_read = connected_byte_read(expression, directory_names, bindings_by_name)
-            projects_values = re.search(r"\.(?:len|count|file_name|path|keys)\s*\(", mask(expression))
-            if direct_read or (depends_on(expression, byte_names) and not projects_values):
+            if not projects_byte_value(expression, byte_names) and (direct_read or depends_on(expression, byte_names)):
                 found.add(name)
         if found == byte_names:
             return directory_names, byte_names, bindings_by_name
@@ -840,16 +860,14 @@ def compares_directory_bytes(related):
                 continue
             args = arguments(function.body, call.end() - 1)
             if len(args) >= 2 and all(
-                not re.search(r"\.(?:len|count|file_name|path|keys)\s*\(", mask(arg))
+                not projects_byte_value(arg, byte_names)
                 and (depends_on(arg, byte_names) or connected_byte_read(arg, directory_names, bindings_by_name))
                 for arg in args[:2]
             ):
                 return True
         tail = function.body.rsplit(";", 1)[-1]
-        projects_values = re.search(r"\.(?:len|count|file_name|path|keys)\s*\(", mask(tail))
-        helper_returns_bytes = (
-            connected_byte_read(tail, directory_names, bindings_by_name)
-            or (depends_on(tail, byte_names) and not projects_values)
+        helper_returns_bytes = not projects_byte_value(tail, byte_names) and (
+            connected_byte_read(tail, directory_names, bindings_by_name) or depends_on(tail, byte_names)
         )
     return False
 

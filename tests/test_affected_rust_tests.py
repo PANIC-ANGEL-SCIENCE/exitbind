@@ -236,6 +236,87 @@ fn compare_counts() {
         self.assertIn("Possible obligations for .exitbind/runs: state comparison", full)
         self.assertNotIn("byte comparison", full)
 
+    def test_post_read_length_projection_stays_a_generic_comparison(self):
+        (self.root / "tests/readers.rs").write_text('''
+#[test]
+fn compare_lengths() {
+    let selected = fs::read_dir(".exitbind/runs").unwrap()
+        .find(|entry| entry.as_ref().unwrap().path().is_file()).unwrap().unwrap().path();
+    let before_len = fs::read(&selected).unwrap().len();
+    let after_len = fs::read(&selected).unwrap().len();
+    assert_eq!(before_len, after_len);
+}
+fn selected_length() -> usize {
+    let selected = fs::read_dir(".exitbind/runs").unwrap()
+        .find(|entry| entry.as_ref().unwrap().path().is_file()).unwrap().unwrap();
+    fs::read(selected.path()).unwrap().len()
+}
+#[test]
+fn compare_helper_lengths() {
+    let before = selected_length();
+    let after = selected_length();
+    assert_eq!(before, after);
+}
+#[test]
+fn compare_raw_bytes() {
+    let selected = fs::read_dir(".exitbind/runs").unwrap()
+        .find(|entry| entry.as_ref().unwrap().path().is_file()).unwrap().unwrap();
+    let before = fs::read(selected.path()).unwrap();
+    let after = fs::read(selected.path()).unwrap();
+    assert_eq!(before, after);
+}
+#[test]
+fn compare_direct_reads() {
+    let selected = fs::read_dir(".exitbind/runs").unwrap()
+        .find(|entry| entry.as_ref().unwrap().path().is_file()).unwrap().unwrap();
+    assert_eq!(fs::read(selected.path()).unwrap(), fs::read(selected.path()).unwrap());
+}
+fn selected_bytes() -> Vec<u8> {
+    let selected = fs::read_dir(".exitbind/runs").unwrap()
+        .find(|entry| entry.as_ref().unwrap().path().is_file()).unwrap().unwrap();
+    fs::read(selected.path()).unwrap()
+}
+#[test]
+fn compare_helper_bytes() {
+    let before = selected_bytes();
+    let after = selected_bytes();
+    assert_eq!(before, after);
+}
+fn all_files() -> Vec<(PathBuf, Vec<u8>)> {
+    let entries = fs::read_dir(".exitbind/runs").unwrap()
+        .map(|entry| {
+            let path = entry.unwrap().path();
+            let bytes = fs::read(&path).unwrap();
+            (path, bytes)
+        }).collect();
+    entries
+}
+#[test]
+fn compare_all_files() {
+    let before = all_files();
+    let after = all_files();
+    assert_eq!(before, after);
+}
+''')
+        short = self.scan()
+        full = self.scan("--full")
+
+        def row(name):
+            lines = full.splitlines()
+            start = next(i for i, line in enumerate(lines) if line.startswith("readers " + name + " "))
+            end = next((i for i in range(start + 1, len(lines)) if not lines[i].startswith("  ")), len(lines))
+            return "\n".join(lines[start:end])
+
+        for name in ("compare_lengths", "compare_helper_lengths"):
+            self.assertIn("state comparison", row(name))
+            self.assertNotIn("byte comparison", row(name))
+        for name in ("compare_raw_bytes", "compare_direct_reads"):
+            self.assertIn("byte comparison, selection", row(name))
+        for name in ("compare_helper_bytes", "compare_all_files"):
+            self.assertIn("byte comparison", row(name))
+        both_line = next(line for line in short.splitlines() if "Both selection and byte comparison" in line)
+        self.assertTrue(any(name in both_line for name in ("compare_raw_bytes", "compare_direct_reads")))
+
     def test_cfg_rows_keep_their_evidence_and_count_selectors(self):
         writer = '''fn write_neighbors() {
     std::fs::write("alpha/runs/neighbor", b"x").unwrap();
