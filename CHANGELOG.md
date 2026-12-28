@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.31.39
+
+Release: https://github.com/PANIC-ANGEL-SCIENCE/exitbind/releases/tag/v0.31.39 — the tag sits on this entry's release commit, and the page lists its assets once they are published.
+
+- Use validated typed run state to decide whether a submission can proceed and to bind Worker completions and their grants to the current revision.
+- Refuse inconsistent governor accounting while preserving historical ledger replay and retained results for supported recovery.
+
 ## 0.31.38
 
 Release: https://github.com/PANIC-ANGEL-SCIENCE/exitbind/releases/tag/v0.31.38 — the tag sits on this entry's release commit, and the page lists its assets once they are published.
