@@ -266,6 +266,9 @@ fn prepare_locked(
     artifact_root: Option<&str>,
     artifact: impl FnOnce() -> Result<String, String>,
 ) -> Result<Option<(String, Value, crate::run_value::PreReturnPolicy)>, String> {
+    if claim_path(path).exists() {
+        return Err("run has been superseded; no mutation was made".into());
+    }
     facts.check_running()?;
     let Some(policy_value) = state.get("preReturnPolicy") else {
         return Ok(None);
@@ -285,6 +288,9 @@ fn prepare_locked(
             return Err("assignment changed before pre-return check; no mutation was made".into());
         }
     }
+    // Work can retain a valid conservative return for later recovery.
+    let artifact = artifact()?;
+    let evidence = crate::run::artifact::evidence(loaded, artifact_root, &artifact)?;
     let grants = facts.completion()?.map_or_else(
         || Ok(Vec::new()),
         |governor| {
@@ -294,8 +300,6 @@ fn prepare_locked(
     if assignment_sha256.is_none() && !grants.is_empty() {
         return Err("exact assignment identity is required to acknowledge mutation grants".into());
     }
-    let artifact = artifact()?;
-    let evidence = crate::run::artifact::evidence(loaded, artifact_root, &artifact)?;
     let binding = binding_with_grants(
         loaded,
         path,

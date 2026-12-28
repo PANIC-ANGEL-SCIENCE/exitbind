@@ -98,7 +98,15 @@ pub(crate) enum Transition {
 }
 
 impl LoopState {
-    pub(crate) fn validate_phase(&self) -> Result<(), String> {
+    pub(crate) fn validate_accounting(&self) -> Result<(), String> {
+        let (active, inactive) = if self.replanned {
+            (self.post_replan_no_information, self.no_information_streak)
+        } else {
+            (self.no_information_streak, self.post_replan_no_information)
+        };
+        if inactive != 0 || active > self.total_mutations {
+            return Err("governor counters are inconsistent with its loop accounting".into());
+        }
         if self.phase.at_least(self.accounting_phase()) != self.phase {
             return Err("governor phase is inconsistent with its loop accounting".into());
         }

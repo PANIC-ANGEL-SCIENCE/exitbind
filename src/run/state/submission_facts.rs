@@ -89,7 +89,7 @@ impl SubmissionFacts {
 impl Governed {
     fn from_replay(marker: &Value, projected: &Value, state: &Value) -> Result<Self, String> {
         let accounting = crate::context::loop_state(projected)?;
-        accounting.validate_phase()?;
+        accounting.validate_accounting()?;
         let head = optional_digest(projected, "headSha256")?;
         let lineage = optional_digest(projected, "lineageSha256")?;
         let expected_head = match state.get("governorEvents") {
@@ -278,5 +278,21 @@ mod tests {
         assert!(SubmissionFacts::from_replay(&start, &state).is_err());
         state["governor"]["state"] = json!("evidence_required");
         assert!(SubmissionFacts::from_replay(&start, &state).is_ok());
+    }
+
+    #[test]
+    fn counters_must_belong_to_the_current_trajectory() {
+        let (start, ready) = fixture();
+        for (spent, replanned, before_replan, after_replan) in
+            [(2, true, 2, 0), (2, false, 0, 1), (0, false, 1, 0)]
+        {
+            let mut state = ready.clone();
+            state["governor"]["spent"] = json!(spent);
+            state["governor"]["afterReplan"] = json!(replanned);
+            state["governor"]["noInformationStreak"] = json!(before_replan);
+            state["governor"]["postReplanSpent"] = json!(after_replan);
+            let err = SubmissionFacts::from_replay(&start, &state).unwrap_err();
+            assert!(err.contains("counters are inconsistent"));
+        }
     }
 }
