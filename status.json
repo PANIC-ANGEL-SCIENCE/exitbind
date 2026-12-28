@@ -1,9 +1,9 @@
 {
-  "main_sha": "564dc895f23a70df127b9a1f1992d43f0c7fcbeb",
+  "main_sha": "96ac8ca3db7d36db0cac17203e95537003e53717",
   "ci": {
-    "label": "passing",
-    "run_id": 52217707920,
-    "sha": "564dc895f23a70df127b9a1f1992d43f0c7fcbeb"
+    "label": "running",
+    "run_id": 52298542210,
+    "sha": "96ac8ca3db7d36db0cac17203e95537003e53717"
   },
   "release": {
     "label": "v0.31.38",
@@ -14,5 +14,5 @@
     "label": "MIT",
     "spdx": "MIT"
   },
-  "checked_at": "2026-12-28T06:42:00.044875+00:00"
+  "checked_at": "2026-12-28T12:50:25.224849+00:00"
 }
