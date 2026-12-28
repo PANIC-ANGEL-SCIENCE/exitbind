@@ -645,6 +645,49 @@ fn replayed_v3_shape_and_policy_mutations_are_rejected_after_rehash() {
 }
 
 #[test]
+fn malformed_start_governor_is_refused_before_submission() {
+    let root = project("value-replay-invalid-governor");
+    let ledger = ".exitbind/runs/invalid-governor.jsonl";
+    checked_start(&root, ledger);
+    let lead = state_artifact(&root, "invalid-governor-lead.md", "lead scope\n");
+    submit(&root, "lead", ledger, "scoped", &lead);
+    let worker = state_artifact(&root, "invalid-governor-worker.md", "worker completion\n");
+    let valid_events = read_events(&root, ledger);
+    assert!(valid_events[0]["governor"].is_object());
+    for malformed in [Value::Null, json!(false), json!({"version": 99})] {
+        let mut events = valid_events.clone();
+        events[0]["governor"] = malformed;
+        rehash_chain(&mut events);
+        write_events(&root, ledger, &events);
+        let before = fs::read(root.join(ledger)).unwrap();
+        let output = invoke(
+            &root,
+            &[
+                "run",
+                "submit",
+                "worker",
+                ledger,
+                "--outcome",
+                "completed",
+                "--artifact",
+                &worker,
+                "--artifact-root",
+                "state",
+                "--config",
+                "exitbind.json",
+            ],
+        );
+        assert!(!output.status.success(), "{}", text(&output));
+        assert!(
+            text(&output).contains("malformed governor marker"),
+            "{}",
+            text(&output)
+        );
+        assert_eq!(fs::read(root.join(ledger)).unwrap(), before);
+    }
+}
+
+#[test]
 fn live_v3_checked_submit_and_record_check_preserve_historical_version() {
     let root = project("value-replay-live-v3");
     let ledger = ".exitbind/runs/live-v3.jsonl";
@@ -701,7 +744,12 @@ fn live_v3_checked_submit_and_record_check_preserve_historical_version() {
             .retain(|key, _| allowed.contains(&key.as_str()));
     }
     rehash_chain(&mut prefix);
-    write_events(&root, ledger, &prefix);
+    let prefix_bytes: String = prefix
+        .iter()
+        .map(|event| format!("  {}  \n", serde_json::to_string(event).unwrap()))
+        .collect();
+    fs::write(root.join(ledger), &prefix_bytes).unwrap();
+    let historical_head = &prefix.last().unwrap()["eventSha256"];
 
     let worker = state_artifact(&root, "live-v3-worker.md", "worker completion\n");
     submit(&root, "worker", ledger, "completed", &worker);
@@ -711,6 +759,8 @@ fn live_v3_checked_submit_and_record_check_preserve_historical_version() {
         .find(|event| event["role"] == "worker")
         .expect("worker submission");
     assert_eq!(worker_event["version"], 3);
+    assert_eq!(&worker_event["previousEventSha256"], historical_head);
+    assert!(worker_event.get("governorEvent").is_none());
     let target = worker_event["eventSha256"].as_str().unwrap();
     record_check(&root, ledger, target, "0");
     let checked = read_events(&root, ledger);
@@ -720,6 +770,13 @@ fn live_v3_checked_submit_and_record_check_preserve_historical_version() {
         .expect("check event");
     assert_eq!(check["version"], 3);
     assert_eq!(check["exitCode"], 0);
+    let appended = fs::read(root.join(ledger)).unwrap();
+    assert!(appended.starts_with(prefix_bytes.as_bytes()));
+    let inspected = json_output(&inspect(&root, ledger));
+    assert_eq!(
+        inspected["ledgerSha256"],
+        format!("{:x}", Sha256::digest(&appended))
+    );
     fs::remove_dir_all(root).unwrap();
 }
 

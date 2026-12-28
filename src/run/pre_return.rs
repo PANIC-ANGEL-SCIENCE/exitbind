@@ -50,6 +50,24 @@ fn current_binding(
     artifact: &Value,
     policy: &crate::run_value::PreReturnPolicy,
 ) -> Result<Value, String> {
+    let start = events.first().ok_or("run ledger has no start event")?;
+    let facts = run_state::SubmissionFacts::from_replay(start, state)?;
+    let grants = facts.governed().map_or_else(
+        || Ok(Vec::new()),
+        |governor| matching_mutation_grants(events, state, governor, assignment, assignment_sha256),
+    )?;
+    binding_with_grants(loaded, path, state, assignment, artifact, policy, &grants)
+}
+
+fn binding_with_grants(
+    loaded: &Loaded,
+    path: &run_ledger::LedgerPath,
+    state: &Value,
+    assignment: &Value,
+    artifact: &Value,
+    policy: &crate::run_value::PreReturnPolicy,
+    grants: &[(String, String)],
+) -> Result<Value, String> {
     let input_sha = live_inputs(state)?;
     let work = canonical_work_for_ledger(path).ok();
     let ledger = crate::project::path::inputs::within(&path.root, &path.path)
@@ -58,11 +76,6 @@ fn current_binding(
         .ok_or("ledger path is not valid UTF-8")?
         .replace('\\', "/");
     let selector = work.clone().unwrap_or_else(|| ledger.clone());
-    let grants = if state["governor"]["enabled"] == true {
-        matching_mutation_grants(events, state, assignment, assignment_sha256)?
-    } else {
-        Vec::new()
-    };
     let mut operation_id = crate::evidence::hash::value(&json!({
         "runId": state["runId"],
         "stage": assignment["stage"],
@@ -240,27 +253,27 @@ fn latest_or_create(
     Ok((attempt_id, recorded, false, ticket, admission_event))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn prepare_locked(
     loaded: &Loaded,
     path: &run_ledger::LedgerPath,
+    events: &[Value],
+    state: &Value,
+    facts: &run_state::SubmissionFacts,
     agent: &str,
     expected: Option<&AssignmentIdentity>,
     assignment_sha256: Option<&str>,
     artifact_root: Option<&str>,
-    artifact: &str,
-) -> Result<Option<(String, Value, crate::run_value::PreReturnPolicy, Value)>, String> {
-    let (_, events, _) = load_at(loaded, path)?;
-    let state = reduce_live(loaded, &events)?;
-    if state["status"] != "running" {
-        return Err("run has already reached a terminal state; no mutation was made".into());
-    }
+    artifact: impl FnOnce() -> Result<String, String>,
+) -> Result<Option<(String, Value, crate::run_value::PreReturnPolicy)>, String> {
+    facts.check_running()?;
     let Some(policy_value) = state.get("preReturnPolicy") else {
         return Ok(None);
     };
     let policy = crate::run_value::pre_return_policy_from_value(policy_value, 1)?;
-    assert_current_configuration(loaded, &state)?;
-    crate::run::artifact::assert_current(loaded, &state)?;
-    let assignment = crate::run::assignment::pending(&state)
+    assert_current_configuration(loaded, state)?;
+    crate::run::artifact::assert_current(loaded, state)?;
+    let assignment = crate::run::assignment::pending(state)
         .into_iter()
         .find(|item| item["agent"] == agent)
         .ok_or_else(|| format!("agent '{agent}' is not currently pending"))?;
@@ -272,23 +285,27 @@ fn prepare_locked(
             return Err("assignment changed before pre-return check; no mutation was made".into());
         }
     }
-    let evidence = crate::run::artifact::evidence(loaded, artifact_root, artifact)?;
-    let binding = current_binding(
+    let grants = facts.completion()?.map_or_else(
+        || Ok(Vec::new()),
+        |governor| {
+            matching_mutation_grants(events, state, governor, &assignment, assignment_sha256)
+        },
+    )?;
+    if assignment_sha256.is_none() && !grants.is_empty() {
+        return Err("exact assignment identity is required to acknowledge mutation grants".into());
+    }
+    let artifact = artifact()?;
+    let evidence = crate::run::artifact::evidence(loaded, artifact_root, &artifact)?;
+    let binding = binding_with_grants(
         loaded,
         path,
-        &events,
-        &state,
+        state,
         &assignment,
-        assignment_sha256,
         &evidence,
         &policy,
+        &grants,
     )?;
-    Ok(Some((
-        crate::evidence::hash::value(&assignment),
-        binding,
-        policy,
-        evidence,
-    )))
+    Ok(Some((artifact, binding, policy)))
 }
 
 pub(super) fn enabled(loaded: &Loaded, ledger: &str) -> Result<bool, String> {
@@ -305,6 +322,7 @@ pub(super) fn guard_worker_before_effect(
     path: &run_ledger::LedgerPath,
     events: &[Value],
     state: &Value,
+    facts: &run_state::SubmissionFacts,
     expected: &AssignmentIdentity,
     assignment_handle: &str,
 ) -> Result<(), String> {
@@ -350,15 +368,27 @@ pub(super) fn guard_worker_before_effect(
         );
     }
     let policy = crate::run_value::pre_return_policy_from_value(policy_value, 1)?;
-    let binding = current_binding(
+    let assignment_sha256 = crate::evidence::hash::text(assignment_handle);
+    let grants = facts.governed().map_or_else(
+        || Ok(Vec::new()),
+        |governor| {
+            matching_mutation_grants(
+                events,
+                state,
+                governor,
+                &assignment,
+                Some(&assignment_sha256),
+            )
+        },
+    )?;
+    let binding = binding_with_grants(
         loaded,
         path,
-        events,
         state,
         &assignment,
-        Some(&crate::evidence::hash::text(assignment_handle)),
         &json!({"sha256":snapshot["held"]["sha256"]}),
         &policy,
+        &grants,
     )?;
     let current_id =
         crate::evidence::hash::value(&json!({"binding":binding,"limits":policy.value()}));
@@ -385,7 +415,7 @@ pub(super) fn prepare_for_assignment<F: FnOnce() -> Result<String, String>>(
     let prepared = with_lock(&path, || {
         crate::project::git_preflight::refuse_tracked_targets(&loaded.state_root, &targets)?;
         let (_, events, _) = load_at(loaded, &path)?;
-        let state = reduce_live(loaded, &events)?;
+        let (state, facts) = super::reducer::reduce_live_for_submission(loaded, &events)?;
         if !caller.own_repair.is_some_and(|sha| {
             events
                 .last()
@@ -397,36 +427,22 @@ pub(super) fn prepare_for_assignment<F: FnOnce() -> Result<String, String>>(
         let produce = artifact
             .take()
             .ok_or("artifact producer was already consumed")?;
-        let artifact_path = produce()?;
         if state.get("preReturnPolicy").is_none() {
             return Err("pre-return policy changed before check admission".into());
         }
-        let (_attempt_id, binding, policy, _) = prepare_locked(
+        let (artifact_path, binding, policy) = prepare_locked(
             loaded,
             &path,
+            &events,
+            &state,
+            &facts,
             agent,
             Some(expected),
             Some(assignment_handle_sha256),
             Some("state"),
-            &artifact_path,
+            produce,
         )?
         .ok_or("pre-return policy is not applicable to the current Worker completion")?;
-        let state = reduce_live(loaded, &load_at(loaded, &path)?.1)?;
-        if state["governor"]["enabled"] == true {
-            if state["governor"]["state"] != "ready" {
-                return Err(GOVERNOR_COMPLETION_REFUSAL.into());
-            }
-            let assignment = crate::run::assignment::pending(&state)
-                .into_iter()
-                .find(|item| item["agent"] == agent)
-                .ok_or("worker assignment changed before pre-return check")?;
-            matching_mutation_grants(
-                &load_at(loaded, &path)?.1,
-                &state,
-                &assignment,
-                Some(assignment_handle_sha256),
-            )?;
-        }
         let (attempt_id, attempt, replayed, ticket, admission_event) = latest_or_create(
             loaded,
             &path,
@@ -475,28 +491,23 @@ pub(super) fn prepare_direct(
     let targets = [path.path.as_path(), path.lock.as_path()];
     let prepared = with_lock(&path, || {
         crate::project::git_preflight::refuse_tracked_targets(&loaded.state_root, &targets)?;
-        let Some((_attempt_id, binding, policy, _)) =
-            prepare_locked(loaded, &path, agent, None, None, artifact_root, artifact)?
+        let (_, events, _) = load_at(loaded, &path)?;
+        let (state, facts) = super::reducer::reduce_live_for_submission(loaded, &events)?;
+        let Some((_, binding, policy)) = prepare_locked(
+            loaded,
+            &path,
+            &events,
+            &state,
+            &facts,
+            agent,
+            None,
+            None,
+            artifact_root,
+            || Ok(artifact.to_owned()),
+        )?
         else {
             return Ok(None);
         };
-        let (_, events, _) = load_at(loaded, &path)?;
-        let state = reduce_live(loaded, &events)?;
-        if state["governor"]["enabled"] == true {
-            if state["governor"]["state"] != "ready" {
-                return Err(GOVERNOR_COMPLETION_REFUSAL.into());
-            }
-            let assignment = crate::run::assignment::pending(&state)
-                .into_iter()
-                .find(|item| item["agent"] == agent)
-                .ok_or("worker assignment changed before pre-return check")?;
-            let grants = matching_mutation_grants(&events, &state, &assignment, None)?;
-            if !grants.is_empty() {
-                return Err(
-                    "exact assignment identity is required to acknowledge mutation grants".into(),
-                );
-            }
-        }
         let (attempt_id, attempt, replayed, ticket, _) =
             latest_or_create(loaded, &path, binding, &policy, &state, None)?;
         Ok(Some((attempt_id, attempt, replayed, policy, state, ticket)))
@@ -521,27 +532,15 @@ pub(super) fn assert_pass_current(
     path: &run_ledger::LedgerPath,
     state: &Value,
     assignment: &Value,
-    assignment_sha256: Option<&str>,
     artifact: &Value,
     attempt_id: Option<&str>,
+    grants: &[(String, String)],
 ) -> Result<(), String> {
     let Some(policy_value) = state.get("preReturnPolicy") else {
         return Ok(());
     };
     let policy = crate::run_value::pre_return_policy_from_value(policy_value, 1)?;
-    let events = state["events"]
-        .as_array()
-        .ok_or("current run events are unavailable")?;
-    let binding = current_binding(
-        loaded,
-        path,
-        events,
-        state,
-        assignment,
-        assignment_sha256,
-        artifact,
-        &policy,
-    )?;
+    let binding = binding_with_grants(loaded, path, state, assignment, artifact, &policy, grants)?;
     let id = crate::evidence::hash::value(&json!({"binding":binding,"limits":policy.value()}));
     predecessor::assert_no_unresolved(loaded, &binding, &id, state)?;
     if let Some(expected) = attempt_id.filter(|expected| *expected != id) {

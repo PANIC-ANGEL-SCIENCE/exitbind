@@ -185,6 +185,7 @@ struct SubmitSubject<'r, F> {
 pub(super) fn matching_mutation_grants(
     events: &[Value],
     state: &Value,
+    governor: &run_state::Governed,
     assignment: &Value,
     assignment_sha256: Option<&str>,
 ) -> Result<Vec<(String, String)>, String> {
@@ -194,7 +195,7 @@ pub(super) fn matching_mutation_grants(
     let Some(_result_input) = state["inputsSha256"].as_str() else {
         return Err("tested input identity is not available for grant matching".into());
     };
-    let lineage = state["governor"]["lineageSha256"].as_str();
+    let lineage = governor.lineage.as_deref();
     let mut acknowledged = std::collections::BTreeSet::new();
     for event in events {
         if let Some(grants) = event["governorEvent"]["grantEventSha256s"].as_array() {
@@ -264,13 +265,8 @@ where
             return Err("run has been superseded; no mutation was made".into());
         }
         let (_, events, source) = load_at(loaded, path)?;
-        let state = reduce_live(loaded, &events)?;
-        if state["governor"]["enabled"] == true && state["governor"]["state"] == "blocked" {
-            return Err("governor is durably blocked; work result refused".into());
-        }
-        if state["status"] != "running" {
-            return Err("run has already reached a terminal state; no mutation was made".into());
-        }
+        let (state, facts) = super::reducer::reduce_live_for_submission(loaded, &events)?;
+        facts.check_submission()?;
         let warning = action_drift_warning(loaded, &state)?;
         crate::memory::contextual::assert_plan(loaded, &state)?;
         crate::run::artifact::assert_current(loaded, &state)?;
@@ -334,21 +330,22 @@ where
                 assignment: known_assignment.as_deref(),
             },
         )?;
-        let mut grant_hashes = Vec::new();
-        if state["governor"]["enabled"] == true
-            && assignment["role"] == "worker"
-            && outcome == "completed"
-        {
-            if state["governor"]["state"] != "ready" {
-                return Err(GOVERNOR_COMPLETION_REFUSAL.into());
-            }
-            grant_hashes =
-                matching_mutation_grants(&events, &state, &assignment, assignment_sha256)?;
-            if assignment_sha256.is_none() && !grant_hashes.is_empty() {
-                return Err(
-                    "exact assignment identity is required to acknowledge mutation grants".into(),
-                );
-            }
+        let worker_completed = assignment["role"] == "worker" && outcome == "completed";
+        let completion = if worker_completed {
+            facts.completion()?
+        } else {
+            None
+        };
+        let grant_hashes = completion.map_or_else(
+            || Ok(Vec::new()),
+            |governor| {
+                matching_mutation_grants(&events, &state, governor, &assignment, assignment_sha256)
+            },
+        )?;
+        if assignment_sha256.is_none() && !grant_hashes.is_empty() {
+            return Err(
+                "exact assignment identity is required to acknowledge mutation grants".into(),
+            );
         }
         let artifact = artifact()?;
         let artifact_value = crate::run::artifact::evidence(loaded, artifact_root, &artifact)?;
@@ -374,15 +371,15 @@ where
         } else {
             false
         };
-        if assignment["role"] == "worker" && outcome == "completed" {
+        if worker_completed {
             super::pre_return::assert_pass_current(
                 loaded,
                 path,
                 &state,
                 &assignment,
-                assignment_sha256,
                 &artifact_value,
                 pre_return_attempt_id,
+                &grant_hashes,
             )?;
         }
         let last = events.last().ok_or("run ledger has no head event")?;
@@ -462,14 +459,13 @@ where
             event_value["inputsSha256"] = result_inputs.clone().unwrap();
         }
         if version >= 5 {
-            event_value["subjectSha256"] =
-                if assignment["role"] == "worker" && outcome == "completed" {
-                    crate::run::state::subject_for_submission(&state, &assignment, &artifact_value)
-                        ["sha256"]
-                        .clone()
-                } else {
-                    state["subject"]["sha256"].clone()
-                };
+            event_value["subjectSha256"] = if worker_completed {
+                crate::run::state::subject_for_submission(&state, &assignment, &artifact_value)
+                    ["sha256"]
+                    .clone()
+            } else {
+                state["subject"]["sha256"].clone()
+            };
         }
         if version >= 8 && state.get("basisProtocol").is_some() {
             event_value["basisSha256"] = state["basis"]["sha256"].clone();
@@ -491,15 +487,14 @@ where
         if let Some(lead_reason) = lead_reason {
             event_value["reason"] = json!(lead_reason);
         }
-        if state["governor"]["enabled"] == true
-            && assignment["role"] == "worker"
-            && outcome == "completed"
-        {
-            let previous_governor = state["governor"]["headSha256"]
-                .as_str()
+        if let Some(governor) = completion {
+            let previous_governor = governor
+                .head
+                .as_deref()
                 .map(|head| json!({"eventSha256": head}));
-            let lineage = state["governor"]["lineageSha256"]
-                .as_str()
+            let lineage = governor
+                .lineage
+                .as_deref()
                 .map_or_else(|| state["subject"]["sha256"].clone(), |value| json!(value));
             let input_sha = result_inputs
                 .clone()
@@ -510,17 +505,13 @@ where
             // ledger unreducible (or silently reset the bound).
             let explicit = !grant_hashes.is_empty();
             let (grant_event_sha256s, source_inputs_sha256s): (Vec<_>, Vec<_>) =
-                grant_hashes.iter().cloned().unzip();
+                grant_hashes.into_iter().unzip();
             let mutation = json!({
                 "action": "mutation",
                 "runId": state["runId"],
                 "subjectSha256": state["subject"]["sha256"],
                 "attempt": state["attempt"],
-                "checkpoint": if grant_hashes.is_empty() {
-                    json!(state["governor"]["spent"].as_u64().unwrap_or_default().saturating_add(1))
-                } else {
-                    state["governor"]["spent"].clone()
-                },
+                "checkpoint": if explicit { governor.spent } else { governor.spent.saturating_add(1) },
                 "inputSha256": input_sha,
                 "lineageSha256": lineage,
                 "carryLineage": true,
@@ -535,7 +526,7 @@ where
                 crate::context::event(previous_governor.as_ref(), mutation);
         }
         if let Some(marker) = state.get("quarantineVerification") {
-            if assignment["role"] == "worker" && outcome == "completed" {
+            if worker_completed {
                 event_value["quarantineVerificationAck"] =
                     crate::run::quarantine::acknowledgement(marker, &event_value)?;
             }

@@ -12,6 +12,7 @@ pub(crate) mod observation_novelty;
 mod recovery;
 mod reviewer_transition;
 mod start_protocol;
+mod submission_facts;
 mod unknown_fields;
 mod validation;
 
@@ -20,6 +21,7 @@ use apply::apply_event;
 use apply::{apply_govern, apply_submission, apply_unavailable};
 use governor_validation::validate_grant_acknowledgement;
 pub(crate) use recovery::{completion_information, forward_repair_candidate};
+pub(super) use submission_facts::{Governed, SubmissionFacts};
 use unknown_fields::reject_unknown;
 #[cfg(test)]
 use validation::validate_submission;

@@ -196,12 +196,23 @@ fn apply_blocked(state: &mut Value, event: &Value) -> Result<(), String> {
 }
 
 pub(super) fn loop_state(state: &Value) -> Result<LoopState, String> {
+    let count = |key: &str| {
+        state[key]
+            .as_u64()
+            .ok_or_else(|| format!("governor state has invalid {key}"))
+    };
     Ok(LoopState {
-        phase: Phase::parse(state["state"].as_str().unwrap_or("ready"))?,
-        total_mutations: state["spent"].as_u64().unwrap_or_default(),
-        no_information_streak: state["noInformationStreak"].as_u64().unwrap_or_default(),
-        replanned: state["afterReplan"] == true,
-        post_replan_no_information: state["postReplanSpent"].as_u64().unwrap_or_default(),
+        phase: Phase::parse(
+            state["state"]
+                .as_str()
+                .ok_or("governor state has invalid phase")?,
+        )?,
+        total_mutations: count("spent")?,
+        no_information_streak: count("noInformationStreak")?,
+        replanned: state["afterReplan"]
+            .as_bool()
+            .ok_or("governor state has invalid afterReplan")?,
+        post_replan_no_information: count("postReplanSpent")?,
     })
 }
 

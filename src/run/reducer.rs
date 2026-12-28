@@ -6,6 +6,15 @@ pub(crate) fn reduce_live(loaded: &Loaded, events: &[Value]) -> Result<Value, St
     Ok(reduce_with_inputs(loaded, events)?.0)
 }
 
+pub(super) fn reduce_live_for_submission(
+    loaded: &Loaded,
+    events: &[Value],
+) -> Result<(Value, run_state::SubmissionFacts), String> {
+    let state = reduce_live(loaded, events)?;
+    let facts = run_state::SubmissionFacts::from_replay(&events[0], &state)?;
+    Ok((state, facts))
+}
+
 /// Which tested-input identity the facts of a reduced state describe.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum InputContext {

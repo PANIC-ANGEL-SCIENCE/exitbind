@@ -4,6 +4,7 @@
 //! the governor's no-information streak. Historical starts are left intact.
 
 use super::*;
+use crate::kernel::governor::Phase;
 
 /// Returns the identity of the repair event this call appended, if any. The
 /// caller's view (`binding`) is checked under the same lock, before the
@@ -24,12 +25,13 @@ pub(super) fn before_worker_completion(
             return Err("run has been superseded; no mutation was made".into());
         }
         let (_, events, source) = load_at(loaded, path)?;
-        let state = reduce_live(loaded, &events)?;
+        let (state, facts) = super::reducer::reduce_live_for_submission(loaded, &events)?;
         super::pre_return::guard_worker_before_effect(
             loaded,
             path,
             &events,
             &state,
+            &facts,
             expected,
             assignment_handle,
         )?;
@@ -55,9 +57,12 @@ pub(super) fn before_worker_completion(
                 ));
             }
         }
-        if state["governor"]["state"] != "replan_required" {
+        let Some(governor) = facts
+            .governed()
+            .filter(|state| state.phase == Phase::ReplanRequired)
+        else {
             return Ok(None);
-        }
+        };
         warn_drift(action_drift_warning(loaded, &state)?.as_ref());
         crate::run::artifact::assert_current(loaded, &state)?;
         let assignment = crate::run::assignment::pending(&state)
@@ -78,7 +83,7 @@ pub(super) fn before_worker_completion(
         binding()?;
         let inputs = live_inputs(&state)?;
         let last = events.last().ok_or("run ledger has no event head")?;
-        let previous = json!({"eventSha256": state["governor"]["headSha256"]});
+        let previous = json!({"eventSha256": governor.head});
         let governor_event = crate::context::event(
             Some(&previous),
             json!({
@@ -91,9 +96,9 @@ pub(super) fn before_worker_completion(
                 "runId": state["runId"],
                 "subjectSha256": state["subject"]["sha256"],
                 "attempt": state["attempt"],
-                "checkpoint": state["governor"]["spent"],
+                "checkpoint": governor.spent,
                 "inputSha256": inputs.clone(),
-                "lineageSha256": state["governor"]["lineageSha256"],
+                "lineageSha256": governor.lineage,
                 "hypothesis": repair["reason"],
                 "scopeDecision": repair["repairBoundary"],
                 "evidenceRequest": repair["decisiveRegression"],
