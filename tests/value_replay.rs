@@ -744,10 +744,12 @@ fn live_v3_checked_submit_and_record_check_preserve_historical_version() {
             .retain(|key, _| allowed.contains(&key.as_str()));
     }
     rehash_chain(&mut prefix);
-    let prefix_bytes: String = prefix
-        .iter()
-        .map(|event| format!("  {}  \n", serde_json::to_string(event).unwrap()))
-        .collect();
+    let mut prefix_bytes = String::new();
+    for event in &prefix {
+        prefix_bytes.push_str("  ");
+        prefix_bytes.push_str(&serde_json::to_string(event).unwrap());
+        prefix_bytes.push_str("  \n");
+    }
     fs::write(root.join(ledger), &prefix_bytes).unwrap();
     let historical_head = &prefix.last().unwrap()["eventSha256"];
 

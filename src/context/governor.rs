@@ -195,7 +195,7 @@ fn apply_blocked(state: &mut Value, event: &Value) -> Result<(), String> {
     Ok(())
 }
 
-pub(super) fn loop_state(state: &Value) -> Result<LoopState, String> {
+pub(crate) fn loop_state(state: &Value) -> Result<LoopState, String> {
     let count = |key: &str| {
         state[key]
             .as_u64()

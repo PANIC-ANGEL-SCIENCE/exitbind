@@ -18,7 +18,8 @@ mod governor;
 mod recovery_observation;
 
 pub(crate) use governor::{
-    reduce_governor, reduce_governor_seeded, retained_completion_precedes, sensor_request,
+    loop_state, reduce_governor, reduce_governor_seeded, retained_completion_precedes,
+    sensor_request,
 };
 
 pub(crate) const CONTEXT_VERSION: u64 = 2;

@@ -88,14 +88,7 @@ impl SubmissionFacts {
 
 impl Governed {
     fn from_replay(marker: &Value, projected: &Value, state: &Value) -> Result<Self, String> {
-        let phase = Phase::parse(
-            projected["state"]
-                .as_str()
-                .ok_or("run governor state has invalid phase")?,
-        )?;
-        let spent = projected["spent"]
-            .as_u64()
-            .ok_or("run governor state has invalid spent accounting")?;
+        let accounting = crate::context::loop_state(projected)?;
         let head = optional_digest(projected, "headSha256")?;
         let lineage = optional_digest(projected, "lineageSha256")?;
         let expected_head = match state.get("governorEvents") {
@@ -127,8 +120,8 @@ impl Governed {
             _ => return Err("run governor grant protocol does not match the start marker".into()),
         }
         Ok(Self {
-            phase,
-            spent,
+            phase: accounting.phase,
+            spent: accounting.total_mutations,
             head,
             lineage,
         })
@@ -181,6 +174,12 @@ mod tests {
             ("spent", json!("0")),
             ("spent", json!(-1)),
             ("spent", Value::Null),
+            ("noInformationStreak", json!("0")),
+            ("noInformationStreak", Value::Null),
+            ("postReplanSpent", json!(false)),
+            ("postReplanSpent", Value::Null),
+            ("afterReplan", json!(0)),
+            ("afterReplan", Value::Null),
             ("headSha256", json!("a".repeat(64))),
             ("headSha256", json!(true)),
             ("lineageSha256", json!(1)),
@@ -200,6 +199,9 @@ mod tests {
             "enabled",
             "state",
             "spent",
+            "noInformationStreak",
+            "postReplanSpent",
+            "afterReplan",
             "headSha256",
             "lineageSha256",
             "currentMutation",
