@@ -89,6 +89,7 @@ impl SubmissionFacts {
 impl Governed {
     fn from_replay(marker: &Value, projected: &Value, state: &Value) -> Result<Self, String> {
         let accounting = crate::context::loop_state(projected)?;
+        accounting.validate_phase()?;
         let head = optional_digest(projected, "headSha256")?;
         let lineage = optional_digest(projected, "lineageSha256")?;
         let expected_head = match state.get("governorEvents") {
@@ -258,5 +259,24 @@ mod tests {
                 .contains("terminal state"));
             state["governor"]["state"] = json!("blocked");
         }
+    }
+
+    #[test]
+    fn exhausted_accounting_requires_a_conservative_phase() {
+        let (start, mut state) = fixture();
+        state["governor"]["spent"] = json!(2);
+        state["governor"]["noInformationStreak"] = json!(2);
+        let err = SubmissionFacts::from_replay(&start, &state).unwrap_err();
+        assert!(err.contains("inconsistent with its loop accounting"));
+        state["governor"]["state"] = json!("replan_required");
+        assert!(SubmissionFacts::from_replay(&start, &state).is_ok());
+
+        state["governor"]["spent"] = json!(3);
+        state["governor"]["noInformationStreak"] = json!(0);
+        state["governor"]["afterReplan"] = json!(true);
+        state["governor"]["postReplanSpent"] = json!(1);
+        assert!(SubmissionFacts::from_replay(&start, &state).is_err());
+        state["governor"]["state"] = json!("evidence_required");
+        assert!(SubmissionFacts::from_replay(&start, &state).is_ok());
     }
 }

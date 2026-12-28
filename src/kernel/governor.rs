@@ -98,6 +98,27 @@ pub(crate) enum Transition {
 }
 
 impl LoopState {
+    pub(crate) fn validate_phase(&self) -> Result<(), String> {
+        if self.phase.at_least(self.accounting_phase()) != self.phase {
+            return Err("governor phase is inconsistent with its loop accounting".into());
+        }
+        Ok(())
+    }
+
+    fn accounting_phase(&self) -> Phase {
+        if self.replanned {
+            if self.post_replan_no_information >= POST_REPLAN_LIMIT {
+                Phase::EvidenceRequired
+            } else {
+                Phase::Ready
+            }
+        } else if self.no_information_streak >= NO_INFORMATION_LIMIT {
+            Phase::ReplanRequired
+        } else {
+            Phase::Ready
+        }
+    }
+
     /// Apply one semantic transition. Callers persist the typed event and the
     /// resulting phase atomically; an error means no event may be committed.
     pub(crate) fn apply(&mut self, transition: Transition) -> Result<(), String> {
@@ -154,15 +175,10 @@ impl LoopState {
         }
         if self.replanned {
             self.post_replan_no_information = self.post_replan_no_information.saturating_add(1);
-            if self.post_replan_no_information >= POST_REPLAN_LIMIT {
-                self.phase = Phase::EvidenceRequired;
-            }
         } else {
             self.no_information_streak = self.no_information_streak.saturating_add(1);
-            if self.no_information_streak >= NO_INFORMATION_LIMIT {
-                self.phase = Phase::ReplanRequired;
-            }
         }
+        self.phase = self.accounting_phase();
         Ok(())
     }
 
