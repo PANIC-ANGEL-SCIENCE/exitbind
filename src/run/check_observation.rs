@@ -533,6 +533,7 @@ fn replay_candidate(
         return Err("check admission is missing".into());
     };
     if original_binding_current(loaded, state, admission, timeout_ms)? {
+        crate::run::artifact::assert_current(loaded, state)?;
         Ok(Some(check.clone()))
     } else {
         Ok(None)
@@ -594,7 +595,6 @@ fn original_binding_current(
     {
         return Err("committed check replay refused changed binding, policy, configuration or execution limit".into());
     }
-    crate::run::artifact::assert_current(loaded, state)?;
     Ok(true)
 }
 
@@ -643,6 +643,7 @@ pub(crate) fn verify_lookup(
     {
         return Ok("missing_proof");
     }
+    crate::run::artifact::assert_current(loaded, state)?;
     let current = crate::run_exit::assess(state)?
         .targets
         .iter()
