@@ -180,8 +180,8 @@ fn detail(loaded: &Loaded, work: &str) -> crate::emitted::Bounded {
         .within(4096)
 }
 
+#[cfg(target_os = "linux")]
 fn recorder_running(admission: &Value) -> bool {
-    use crate::host::codex_exec::{observer_liveness, ProcessIdentity, ProcessLiveness};
     let observer = &admission["observation"]["observer"];
     if !run::observer_context::matching(&observer["context"], &run::observer_context::current()) {
         return false;
@@ -198,9 +198,20 @@ fn recorder_running(admission: &Value) -> bool {
     else {
         return false;
     };
-    observer_liveness(&ProcessIdentity {
-        pid,
-        process_group: None,
-        start_time_ticks: Some(start),
-    }) == ProcessLiveness::Alive
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+        return false;
+    };
+    let Some((_, fields)) = stat.rsplit_once(") ") else {
+        return false;
+    };
+    // Both facts come from the same PID observation. An exited recorder can
+    // retain its start marker until its parent reaps it.
+    let mut fields = fields.split_whitespace();
+    matches!(fields.next(), Some(state) if !matches!(state, "Z" | "X" | "x"))
+        && fields.nth(18).and_then(|ticks| ticks.parse::<u64>().ok()) == Some(start)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn recorder_running(_: &Value) -> bool {
+    false
 }

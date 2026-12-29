@@ -148,3 +148,112 @@ fn registrations_are_scoped_and_a_selected_site_must_still_be_eligible() {
     assert_eq!(fs::read(f.ledger(&work)).unwrap(), retained);
     assert!(!f.root.join(".exitbind/starts").exists());
 }
+
+#[test]
+fn associated_detached_launch_requires_the_actual_native_owner_session() {
+    let mut f = Fixture::new("printf 'launch\\n' >> .exitbind/starts");
+    let open_goal = |f: &Fixture, id: &str| {
+        let incorporated = f.call(
+            &[
+                "goal",
+                "incorporate",
+                "--goal-id",
+                id,
+                "--goal",
+                "Check the local change",
+                "--none-applicable",
+                "obligations,findings,blockers,decisions,externalActions",
+                "--json",
+            ],
+            b"",
+        );
+        assert!(incorporated.status.success(), "{incorporated:?}");
+    };
+    let lead = "check-recorder-native-lead";
+    f.native_session = Some(lead.into());
+    open_goal(&f, "recorder-owner");
+    let work = f.begin();
+    let launch = configure(&f, &work, "10000", &[]);
+    let before = fs::read(f.ledger(&work)).unwrap();
+    let next = f.ok(&["work", "next", &work, "--json"], b"");
+    assert_eq!(next["checkPlan"]["readOnly"], true, "{next}");
+    let hint = emitted_command(&next["checkPlan"]["command"]);
+    assert!(f.emitted(&hint, b"").status.success());
+
+    f.native_session = Some("check-recorder-native-worker".into());
+    open_goal(&f, "recorder-worker");
+    for foreign in [f.native_session.clone(), None] {
+        f.native_session = foreign;
+        let default = f.ok(&["work", "check-plan", &work, "--json"], b"");
+        let preview = plan(&f, &work, "10000", "lead");
+        for projection in [default, preview] {
+            assert_eq!(projection["sites"][0]["state"], "eligible_local");
+            assert!(projection["sites"][0].get("launch").is_none());
+            assert!(projection["localLaunchBlocker"].is_string(), "{projection}");
+        }
+        assert!(!f.emitted(&launch, b"").status.success());
+        let refusal = super::reconnect::spawn_recorder(&f, &launch)
+            .wait_with_output()
+            .unwrap();
+        assert!(!refusal.status.success(), "{refusal:?}");
+        assert!(value(&refusal)["error"]
+            .as_str()
+            .unwrap()
+            .contains("verified native Goal owner"));
+        assert!(!f.root.join(".exitbind/starts").exists());
+        assert_eq!(fs::read(f.ledger(&work)).unwrap(), before);
+    }
+
+    f.native_session = Some(lead.into());
+    assert!(f.emitted(&launch, b"").status.success());
+    // A fresh reader can see the exact receipt without the launch authority.
+    f.native_session = None;
+    let observed = f.ok(
+        &[
+            "work",
+            "check-status",
+            &work,
+            "--duration-ms",
+            "8000",
+            "--json",
+        ],
+        b"",
+    );
+    assert_eq!(observed["state"], "completed", "{observed}");
+    assert_eq!(observed["receipt"]["verified"], true);
+    assert_eq!(
+        fs::read_to_string(f.root.join(".exitbind/starts")).unwrap(),
+        "launch\n"
+    );
+    let events = f.events(&work);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| e["action"] == "check_observation")
+            .count(),
+        1
+    );
+    assert_eq!(events.iter().filter(|e| e["action"] == "check").count(), 1);
+}
+
+#[test]
+fn portable_detached_launch_requires_the_committed_no_admission_proof() {
+    let f = Fixture::new("printf started > .exitbind/starts");
+    let work = f.begin();
+    let launch = configure(&f, &work, "10000", &[]);
+    let ledger = f.ledger(&work);
+    let before = fs::read(&ledger).unwrap();
+    let proof = ledger.with_extension("no-native-admission.json");
+    let marker = ledger.with_extension("no-native-admission.commit");
+    assert!(proof.is_file());
+    assert_eq!(fs::metadata(&marker).unwrap().len(), 0);
+    fs::remove_file(marker).unwrap();
+
+    let site_plan = plan(&f, &work, "10000", "lead");
+    assert_eq!(site_plan["sites"][0]["state"], "eligible_local");
+    assert!(site_plan["sites"][0].get("launch").is_none());
+    assert!(!f.emitted(&launch, b"").status.success());
+    assert!(proof.is_file());
+    assert!(!f.root.join(".exitbind/starts").exists());
+    assert_eq!(fs::read(ledger).unwrap(), before);
+}

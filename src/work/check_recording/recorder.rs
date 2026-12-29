@@ -3,9 +3,16 @@
 //! Starts a Linux recorder in a separate session and admits one exact check.
 //! It neither restarts an admitted execution nor chooses a later check.
 
-use super::{resolve, sites, supported_context, Loaded, Pending};
+use super::{launch_context, resolve, sites, Loaded, Pending};
 use crate::run::{self, CheckFence};
 use serde_json::{json, Value};
+
+struct Selection {
+    ledger: String,
+    pending: Pending,
+    registry: sites::Inventory,
+    context: Value,
+}
 
 fn selector(
     loaded: &Loaded,
@@ -13,21 +20,21 @@ fn selector(
     site: &str,
     binding: &str,
     timeout: u64,
-) -> Result<(String, Pending, sites::Inventory), String> {
-    let context = supported_context()?;
-    if crate::session_goal::association::selector_conflict_blocks_work(loaded, work) {
-        return Err(
-            "Resolve the native session selectors before starting an observed check".into(),
-        );
-    }
+) -> Result<Selection, String> {
     let ledger = resolve(loaded, work)?;
     let pending = Pending::load(loaded, &ledger)?;
+    let context = launch_context(loaded, work, pending.plain_start)?;
     let registry = sites::Inventory::read(loaded)?;
     if pending.binding(loaded, work, site, &registry.digest, &context, timeout) != binding {
         return Err(selection_mismatch(loaded, work, timeout));
     }
     authorize(loaded, &registry, &pending, site, timeout)?;
-    Ok((ledger, pending, registry))
+    Ok(Selection {
+        ledger,
+        pending,
+        registry,
+        context,
+    })
 }
 
 fn selection_mismatch(loaded: &Loaded, work: &str, timeout: u64) -> String {
@@ -89,8 +96,16 @@ pub(crate) fn record(
     if unsafe { libc::getsid(0) } != std::process::id() as i32 {
         return Err("Use the selected work check-start route to start a recorder session".into());
     }
-    let (ledger, pending, registry) = selector(loaded, work, site, binding, timeout)?;
+    let Selection {
+        ledger,
+        pending,
+        registry,
+        context,
+    } = selector(loaded, work, site, binding, timeout)?;
     let current_registry = || {
+        if launch_context(loaded, work, pending.plain_start)? != context {
+            return Err(selection_mismatch(loaded, work, timeout));
+        }
         let fresh = sites::Inventory::read(loaded)?;
         if fresh.digest != registry.digest {
             return Err(
@@ -124,7 +139,7 @@ pub(crate) fn start(
     binding: &str,
     timeout: u64,
 ) -> Result<Value, String> {
-    selector(loaded, work, site, binding, timeout)?;
+    let selection = selector(loaded, work, site, binding, timeout)?;
     let read = super::status::route(loaded, work, None);
     // Resolve everything fallible before spawn where possible. The child can
     // still refuse the exact selection if state or authorization moves.
@@ -132,6 +147,9 @@ pub(crate) fn start(
         .path
         .to_str()
         .ok_or("Configuration path is not UTF-8")?;
+    if launch_context(loaded, work, selection.pending.plain_start)? != selection.context {
+        return Err(selection_mismatch(loaded, work, timeout));
+    }
     spawn(config, work, site, binding, timeout)?;
     Ok(json!({
         "work":work, "site":site,

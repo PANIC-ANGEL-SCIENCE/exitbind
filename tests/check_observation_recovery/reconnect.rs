@@ -1,6 +1,36 @@
 use super::sites::configure;
 use super::*;
 
+// The fixture owns the direct recorder child so it can observe the same
+// admitted process after exit and before reaping it.
+pub(super) fn spawn_recorder(f: &Fixture, launch: &Value) -> std::process::Child {
+    use std::os::unix::process::CommandExt;
+    let argv: Vec<_> = launch["argv"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|word| word.as_str().unwrap())
+        .collect();
+    assert_eq!(&argv[1..3], &["work", "check-start"]);
+    let mut command = support::git_topology::command(argv[0]);
+    command
+        .current_dir(&f.root)
+        .args(["work", "check-record"])
+        .args(&argv[3..]);
+    f.native_environment(&mut command);
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                Err(std::io::Error::last_os_error())
+            } else {
+                Ok(())
+            }
+        });
+    }
+    command.spawn().unwrap()
+}
+
 fn wait_until(mut ready: impl FnMut() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(20);
     while !ready() {
@@ -208,21 +238,28 @@ fn timeout_and_recorder_loss_stay_distinct() {
     );
     let work = loss.begin();
     let launch = configure(&loss, &work, "15000", &[]);
-    assert!(loss.emitted(&launch, b"").status.success());
+    let mut child = spawn_recorder(&loss, &launch);
     wait_until(|| loss.root.join(".exitbind/started").exists());
     let events = loss.events(&work);
     let admission = events
         .iter()
         .find(|event| event["action"] == "check_observation")
         .unwrap();
-    let recorder = admission["observation"]["observer"]["pid"]
-        .as_i64()
-        .unwrap() as libc::pid_t;
-    assert!(recorder > 1);
-    // The fresh fixture admission identifies the recorder launched for this test.
-    assert_eq!(unsafe { libc::kill(recorder, libc::SIGKILL) }, 0);
+    let recorder = child.id();
+    assert_eq!(admission["observation"]["observer"]["pid"], recorder);
+    child.kill().unwrap();
+    wait_until(|| {
+        fs::read_to_string(format!("/proc/{recorder}/stat"))
+            .ok()
+            .and_then(|stat| {
+                stat.rsplit_once(") ")
+                    .map(|(_, fields)| fields.starts_with("Z "))
+            })
+            == Some(true)
+    });
     fs::write(loss.root.join(".exitbind/release"), b"continue").unwrap();
-    let lost = check(&loss, &work, None, "8000");
+    let lost = check(&loss, &work, None, "0");
+    assert!(!child.wait().unwrap().success());
     assert_eq!(lost["state"], "unknown", "{lost}");
     assert!(lost.get("receipt").is_none());
     assert_eq!(loss.events(&work), events);

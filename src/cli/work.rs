@@ -1895,6 +1895,7 @@ fn print_active_read_json(
         value["transportCompletion"] = json!({"complete":false,
             "reason":"a complete current route is unavailable"});
     }
+    check_recording::add_plan_hint(loaded, &mut value, crate::work::readable::MAX_GROUPED_BYTES)?;
     print_json(&value)
 }
 
@@ -2219,6 +2220,7 @@ fn print_compact_read(loaded: &config::Loaded, value: &serde_json::Value) -> Res
     if !fits(&value)? {
         return Err("compact current detail exceeds the response bound".into());
     }
+    check_recording::add_plan_hint(loaded, &mut value, crate::work::compact::MAX_RESPONSE_BYTES)?;
     print_json(&value)
 }
 

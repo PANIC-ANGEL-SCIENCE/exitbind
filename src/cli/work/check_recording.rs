@@ -5,6 +5,32 @@
 use super::*;
 use crate::work::check_recording;
 
+pub(super) fn add_plan_hint(
+    loaded: &config::Loaded,
+    view: &mut Value,
+    limit: usize,
+) -> Result<(), String> {
+    if view["effectiveAction"]["exists"] != true || view["effectiveAction"]["kind"] != "check" {
+        return Ok(());
+    }
+    let Some(work) = view["work"].as_str() else {
+        return Ok(());
+    };
+    if let Some(hint) = check_recording::plan_hint(loaded, work) {
+        view["checkPlan"] = hint;
+        if serde_json::to_vec(view)
+            .map_err(|error| error.to_string())?
+            .len()
+            >= limit
+        {
+            view.as_object_mut()
+                .expect("Work view object")
+                .remove("checkPlan");
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn command(loaded: &config::Loaded, a: &Arguments, action: &str) -> Result<(), String> {
     let get = |name: &str| a.options.get(name).map(String::as_str);
     if matches!(action, "check-site-identity" | "check-sites") {
@@ -96,6 +122,9 @@ fn render(a: &Arguments, result: &Value) -> Result<(), String> {
             if let Some(argv) = choice["launch"].as_array() {
                 print_command(argv);
             }
+        }
+        if let Some(reason) = result["localLaunchBlocker"].as_str() {
+            println!("{reason}");
         }
     } else {
         println!("{}", result["state"].as_str().unwrap_or_default());

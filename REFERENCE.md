@@ -411,7 +411,8 @@ evidence: review and lead acceptance remain separate. Existing v3 ledgers keep
 the caller-reported `record-check` representation.
 
 For an opt-in Linux check that should survive the waiting client, use
-`work check-plan WORK --json` and follow its current local launch command.
+the read-only plan offered by `work next`, or use `work check-plan WORK --json`.
+Follow the current local launch command from the verified Work owner session.
 `work check-sites` validates and lists the private operator registry.
 `work check-status WORK --event ADMISSION_SHA256 --json` looks up one admission.
 See [site registration and detached check

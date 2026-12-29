@@ -283,9 +283,23 @@ exitbind work check-plan WORK --timeout-ms CHECK_MS --duration-ms CLIENT_WAIT_MS
 ```
 
 The planner shows the configured Lead's scope by default. Add `--agent NAME`
-to preview another configured caller's view. The client wait is an estimate for
-planning. Follow a current local launch command emitted for the Lead. It checks
-the selected site again against the frozen Work, policy, inputs and executable.
+to preview another configured caller's view. A preview selects an inventory
+view. The host's current native selector and verified Work Goal association
+determine launch authority. The pending `work next` response offers a read-only
+planner route when the context is supported and the complete route fits.
+The client wait is an estimate for planning. Use the local launch command from
+the Work's verified native owner session. A different session, including a
+session that adopted the Goal for reading, must return to the owner session
+for launch. Pending Work with uncertain ownership remains available through
+the established synchronous route.
+
+An ordinary unassociated Work with no native selector can use the existing
+local operator scope when its committed no-native-admission proof is present
+and valid. This scope trusts the operating-system owner of the private project
+files and the host's native selectors. It supplies no OS or remote-agent
+authentication. The plan binds the caller context. The launch and recorder
+revalidate it alongside the selected site, frozen Work, policy, inputs and
+executable.
 A changed selection calls for a fresh plan from the current Work. An eligible
 handoff uses an already authorized route before starting Work at the other
 site. Enrollment does not grant network access, input transfer or credit on
