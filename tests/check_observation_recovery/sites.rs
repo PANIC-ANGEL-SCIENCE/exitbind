@@ -184,7 +184,17 @@ fn associated_detached_launch_requires_the_actual_native_owner_session() {
     open_goal(&f, "recorder-worker");
     for foreign in [f.native_session.clone(), None] {
         f.native_session = foreign;
-        let default = f.ok(&["work", "check-plan", &work, "--json"], b"");
+        let default = f.ok(
+            &[
+                "work",
+                "check-plan",
+                &work,
+                "--timeout-ms",
+                "10000",
+                "--json",
+            ],
+            b"",
+        );
         let preview = plan(&f, &work, "10000", "lead");
         for projection in [default, preview] {
             assert_eq!(projection["sites"][0]["state"], "eligible_local");
