@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.31.40
+
+Release: https://github.com/PANIC-ANGEL-SCIENCE/exitbind/releases/tag/v0.31.40 — the tag sits on this entry's release commit, and the page lists its assets once they are published.
+
+- Plan checks against private, project-scoped execution site registrations with current eligibility and a bound local launch.
+- Keep an explicitly selected Linux check recorder alive across client disconnects. Read the original admission and verified result without starting a second check.
+- Preserve the synchronous Work check path and existing ledger formats.
+
 ## 0.31.39
 
 Release: https://github.com/PANIC-ANGEL-SCIENCE/exitbind/releases/tag/v0.31.39 — the tag sits on this entry's release commit, and the page lists its assets once they are published.

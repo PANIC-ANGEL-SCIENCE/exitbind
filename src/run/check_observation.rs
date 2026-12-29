@@ -532,6 +532,21 @@ fn replay_candidate(
     else {
         return Err("check admission is missing".into());
     };
+    if original_binding_current(loaded, state, admission, timeout_ms)? {
+        Ok(Some(check.clone()))
+    } else {
+        Ok(None)
+    }
+}
+
+/// Check the original admission against current inputs without altering its
+/// ledger, restoring continuation state, or selecting another operation.
+fn original_binding_current(
+    loaded: &Loaded,
+    state: &Value,
+    admission: &Value,
+    timeout_ms: u64,
+) -> Result<bool, String> {
     let binding = &admission["observation"]["binding"];
     if crate::run_value::validate_check_target(
         state,
@@ -539,7 +554,7 @@ fn replay_candidate(
     )
     .is_err()
     {
-        return Ok(None);
+        return Ok(false);
     }
     assert_current(loaded, state)?;
     let policy = active_check_policy(state, binding["requirementId"].as_str())?;
@@ -580,5 +595,54 @@ fn replay_candidate(
         return Err("committed check replay refused changed binding, policy, configuration or execution limit".into());
     }
     crate::run::artifact::assert_current(loaded, state)?;
-    Ok(Some(check.clone()))
+    Ok(true)
+}
+
+/// Verify the evidence of this exact admission. The caller owns the
+/// historical verdict view, including cases that cannot have a receipt.
+pub(crate) fn verify_lookup(
+    loaded: &Loaded,
+    ledger: &str,
+    snapshot: &RunSnapshot,
+    admission: &Value,
+    check: &Value,
+) -> Result<&'static str, String> {
+    let path = ledger_path(&loaded.state_root, ledger, false)?;
+    let state = snapshot.state();
+    let assessment = crate::run_exit::assess(state)?;
+    if claim_path(&path).exists()
+        || !assessment
+            .targets
+            .iter()
+            .any(|target| target.check_event_sha256.as_deref() == check["eventSha256"].as_str())
+        || !super::observer_context::matching(
+            &admission["observation"]["observer"]["context"],
+            &super::observer_context::current(),
+        )
+        || !original_binding_current(
+            loaded,
+            state,
+            admission,
+            admission["observation"]["timeoutMs"]
+                .as_u64()
+                .ok_or("observation lacks a deadline")?,
+        )?
+    {
+        return Ok("stale");
+    }
+    if check["acquisition"] != "observed"
+        || ["stdout", "stderr"]
+            .iter()
+            .any(|stream| check.get(*stream).is_none())
+        || !super::event_evidence::inspect(loaded, check)
+            .ok()
+            .is_some_and(|value| {
+                value
+                    .as_array()
+                    .is_some_and(|items| items.iter().all(|item| item["status"] == "verified"))
+            })
+    {
+        return Ok("missing_proof");
+    }
+    Ok("verified")
 }

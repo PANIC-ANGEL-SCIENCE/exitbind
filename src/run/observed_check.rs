@@ -55,17 +55,66 @@ pub(crate) fn observe_check_with_receipt(
     timeout_ms: Option<&str>,
     review_receipt: bool,
 ) -> Result<Value, String> {
-    let timeout_ms = check_observation::timeout(timeout_ms)?;
-    if let Some(replay) = check_observation::replay_for_operation(
+    observe(
         loaded,
         ledger,
-        Some(&timeout_ms.to_string()),
-        Some((target, requirement_id)),
-    )? {
-        if replay["event"]["targetEventSha256"] == target
-            && replay["event"]["requirementId"].as_str() == requirement_id
-        {
-            return Ok(replay);
+        target,
+        requirement_id,
+        check_observation::timeout(timeout_ms)?,
+        review_receipt,
+        None,
+    )
+}
+
+/// Exact prospective state and a fresh local site check from the recorder.
+pub(crate) struct CheckFence<'a> {
+    pub(crate) head: &'a str,
+    pub(crate) inputs: &'a str,
+    pub(crate) authorize: &'a dyn Fn() -> Result<(), String>,
+    pub(crate) still_valid: &'a dyn Fn() -> Result<(), String>,
+    pub(crate) mismatch: &'a dyn Fn() -> String,
+}
+
+pub(crate) fn observe_check_fenced(
+    loaded: &Loaded,
+    ledger: &str,
+    target: &str,
+    requirement_id: Option<&str>,
+    timeout_ms: u64,
+    fence: CheckFence<'_>,
+) -> Result<Value, String> {
+    observe(
+        loaded,
+        ledger,
+        target,
+        requirement_id,
+        timeout_ms,
+        false,
+        Some(fence),
+    )
+}
+
+fn observe(
+    loaded: &Loaded,
+    ledger: &str,
+    target: &str,
+    requirement_id: Option<&str>,
+    timeout_ms: u64,
+    review_receipt: bool,
+    fence: Option<CheckFence<'_>>,
+) -> Result<Value, String> {
+    if fence.is_none() {
+        if let Some(replay) = check_observation::replay_for_operation(
+            loaded,
+            ledger,
+            Some(&timeout_ms.to_string()),
+            Some((target, requirement_id)),
+        )? {
+            if replay["event"]["targetEventSha256"] == target
+                && replay["event"]["requirementId"].as_str() == requirement_id
+            {
+                return Ok(replay);
+            }
         }
     }
     let path = ledger_path(&loaded.state_root, ledger, false)?;
@@ -82,6 +131,7 @@ pub(crate) fn observe_check_with_receipt(
         operation_id,
         admitted_state,
         continuation_ticket,
+        detached_deadline,
     ) = with_lock(&path, || {
         crate::project::git_preflight::refuse_tracked_targets(&loaded.state_root, &targets)?;
         if claim_path(&path).exists() {
@@ -89,6 +139,19 @@ pub(crate) fn observe_check_with_receipt(
         }
         let (_, events, mut source) = load_at(loaded, &path)?;
         let state = reduce_live(loaded, &events)?;
+        if let Some(fence) = &fence {
+            if state["checkObservationProtocol"] != check_observation::PROTOCOL
+                || events
+                    .last()
+                    .and_then(|event| event["eventSha256"].as_str())
+                    != Some(fence.head)
+                || state["inputsSha256"].as_str() != Some(fence.inputs)
+                || state["checkObservation"].is_object()
+            {
+                return Err((fence.mismatch)());
+            }
+            (fence.authorize)()?;
+        }
         if review_receipt
             && (state["checkObservationProtocol"] != check_observation::PROTOCOL
                 || state["reviewPolicy"]["decision"] != "required")
@@ -146,6 +209,9 @@ pub(crate) fn observe_check_with_receipt(
             identity["verificationPreparationSha256"] = json!(preparation.sha256()?);
             identity["verificationOperationId"] = json!(preparation_operation_id.clone());
         }
+        if let Some(fence) = &fence {
+            (fence.authorize)()?;
+        }
         let continuation_ticket = super::continuation_effect::begin_check(
             loaded,
             &state,
@@ -155,6 +221,9 @@ pub(crate) fn observe_check_with_receipt(
             "lead",
             None,
         )?;
+        let detached_deadline = fence
+            .as_ref()
+            .map(|_| Instant::now() + Duration::from_millis(timeout_ms));
         let admission = check_observation::admit(
             loaded,
             &path,
@@ -186,6 +255,7 @@ pub(crate) fn observe_check_with_receipt(
             operation_id,
             state,
             continuation_ticket,
+            detached_deadline,
         ))
     })?;
 
@@ -212,6 +282,9 @@ pub(crate) fn observe_check_with_receipt(
             return Err("verification preparation changed after observation admission; no check was launched".into());
         }
         crate::project::continuation::runtime::guard(loaded, &admitted_state)?;
+        if let Some(fence) = &fence {
+            (fence.authorize)()?;
+        }
         Ok(preparation)
     })();
     let preparation = match prepared {
@@ -238,9 +311,11 @@ pub(crate) fn observe_check_with_receipt(
             .join(crate::project::layout_types::state_namespace())
             .join("artifacts"),
         state_root: loaded.state_root.clone(),
-        deadline: Instant::now()
-            .checked_add(Duration::from_millis(timeout_ms))
-            .unwrap_or_else(Instant::now),
+        deadline: detached_deadline.unwrap_or_else(|| {
+            Instant::now()
+                .checked_add(Duration::from_millis(timeout_ms))
+                .unwrap_or_else(Instant::now)
+        }),
         timeout_ms,
         operation_id,
         capture: CapturePolicy::FINITE,
@@ -249,8 +324,18 @@ pub(crate) fn observe_check_with_receipt(
         preparation,
     };
     let associated = admitted_state.get("projectContinuation").is_some();
-    let mut control = super::continuation_effect::checker_control(loaded, &admitted_state);
-    let capture = match if capture_logs && associated {
+    let mut project_control = super::continuation_effect::checker_control(loaded, &admitted_state);
+    let deadline_guard_fired = std::cell::Cell::new(false);
+    let mut control = || {
+        if let Some(deadline) = detached_deadline {
+            if Instant::now() >= deadline {
+                deadline_guard_fired.set(true);
+                return Err("detached check deadline elapsed".into());
+            }
+        }
+        project_control()
+    };
+    let capture = match if capture_logs && (associated || fence.is_some()) {
         capture_observed_command_with_control(&request, &mut control)
     } else if capture_logs {
         capture_observed_command(&request)
@@ -261,7 +346,10 @@ pub(crate) fn observe_check_with_receipt(
     } {
         Ok(capture) => capture,
         Err(error) => {
-            let facts = error.facts();
+            let mut facts = error.facts();
+            if deadline_guard_fired.get() {
+                facts["deadlineExceeded"] = json!(true);
+            }
             if admission.is_some() {
                 return record_failure_then_observe(
                     loaded,
@@ -329,6 +417,9 @@ pub(crate) fn observe_check_with_receipt(
         }
         crate::run_value::validate_check_target(&current_state, target)?;
         crate::project::continuation::runtime::guard(loaded, &current_state)?;
+        if let Some(fence) = &fence {
+            (fence.still_valid)()?;
+        }
         let last = current_events
             .last()
             .ok_or("run ledger has no event head")?;

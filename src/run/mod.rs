@@ -90,8 +90,10 @@ use self::ledger::{
     append, claim_path, ledger_path, load, load_at, obtain_claim, predecessor, rollback_claim,
     with_lock,
 };
-pub(crate) use self::observed_check::observe_check_with_receipt;
 pub use self::observed_check::{observe_check, observe_check_for_requirement};
+pub(crate) use self::observed_check::{
+    observe_check_fenced, observe_check_with_receipt, CheckFence,
+};
 pub(crate) mod review_receipt;
 pub(crate) use self::result_reference::result_ref_evidence;
 use self::{error as run_error, ledger as run_ledger, state as run_state};
@@ -229,13 +231,13 @@ pub fn record_check_for_requirement(
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct ActiveCheckPolicy {
+pub(crate) struct ActiveCheckPolicy {
     command: String,
-    command_sha256: String,
+    pub(crate) command_sha256: String,
     origin: crate::run_value::ProofOrigin,
 }
 
-fn active_check_policy(
+pub(crate) fn active_check_policy(
     state: &Value,
     requirement_id: Option<&str>,
 ) -> Result<ActiveCheckPolicy, String> {

@@ -6,6 +6,7 @@ pub(crate) mod action;
 pub(crate) mod action_forms;
 mod begin;
 mod check;
+pub(crate) mod check_recording;
 pub(crate) mod check_recovery;
 pub(crate) mod check_replacement;
 pub(crate) mod lost_observation;

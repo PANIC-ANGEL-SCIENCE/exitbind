@@ -6,6 +6,7 @@ use super::*;
 use serde_json::Value;
 
 mod challenge;
+mod check_recording;
 mod child;
 mod detail;
 mod fill;
@@ -2521,6 +2522,9 @@ pub(super) fn work_command(l: &config::Loaded, a: &Arguments) -> Result<(), Stri
         "work requires begin, next, detail, closeout, act, bind, child, permit, replan, evidence, sensor-request, sensor-result, return, disposition, check, validate, expand, resume, supersede, or link-session",
     )?;
     match action {
+        "check-site-identity" | "check-sites" | "check-plan" | "check-start" | "check-record" | "check-status" => {
+            check_recording::command(l, a, action)
+        }
         "quarantine" | "quarantine-followup" => work_quarantine::command(l, a),
         "replace-check" => work_check_replacement::command(l, a),
         "supersede" => {

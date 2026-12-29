@@ -209,3 +209,111 @@ The Goal retains the original as `quarantined_uncredited`, separately from
 historical fixtures and current accepted results. Earlier accounting, unknown
 facts and the observation's provenance stay intact. Every other original
 outcome, admission, currentness check, and closure gate still applies.
+
+## Keep a local Linux check running after the client leaves
+
+The owner can declare eligible computers in `.exitbind/check-sites.json`
+under the selected private StateRoot. Use a private file owned by the operator
+with mode `0600` on Unix. Replace the file atomically when changing availability
+or scope. Keep an opaque site ID for the same enrollment. A replacement machine
+gets a new ID and fingerprint even if its label stays the same. Include
+`expiresUnixMs` for a temporary enrollment. Set `revoked` to true to retain a
+revoked entry, or remove it. The registry follows the project's existing local
+filesystem authority.
+
+Use `exitbind work check-site-identity --config CONFIG` on the declared host to
+collect the comparison-only machine fingerprint, OS and architecture.
+Transfer only those site facts through an existing authorized route. Use
+`exitbind work check-sites --config CONFIG` to validate and list the registry.
+Use private aliases for labels and keep the inventory out of project source
+and public reports.
+
+Replace the illustrative fingerprint and command digest with the values from
+the identity and plan commands. Set Unix millisecond times after confirming
+health, available resources and process and storage lifetimes.
+
+```json
+{
+  "version": 1,
+  "checks": {
+    "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": {
+      "runtime": "rust",
+      "expectedMs": 60000,
+      "memoryMiB": 1024,
+      "diskMiB": 512,
+      "resultRetentionMs": 60000
+    }
+  },
+  "sites": [{
+    "id": "site-01",
+    "label": "Linux builder",
+    "hostSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "projectId": null,
+    "callers": ["lead"],
+    "checks": ["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"],
+    "os": "linux",
+    "arch": "x86_64",
+    "runtimes": ["rust"],
+    "observation": {
+      "health": "ready",
+      "validUntilUnixMs": 0,
+      "processUntilUnixMs": 0,
+      "storageUntilUnixMs": 0,
+      "memoryMiB": 2048,
+      "diskMiB": 1024
+    }
+  }]
+}
+```
+
+Use the configured project ID, or null for a portable project without one.
+Caller names are configured agent keys. A plan lists registrations matching
+that caller, project and command. The optional top-level `checks` table sets
+requirements by command digest. The baseline resource requirements are
+1 MiB of memory and 16 MiB of disk. Site observations record `ready`, `busy`,
+`stalled`, or `unavailable` with a validity cutoff. An omitted observation is
+unverified. Local selection also checks current available memory and
+state-volume disk capacity. Declared remote capacity and runtime observations
+support handoff planning under existing authority.
+
+From a Work with a pending check:
+
+```sh
+exitbind work check-plan WORK --timeout-ms CHECK_MS --duration-ms CLIENT_WAIT_MS --json --config CONFIG
+```
+
+The planner shows the configured Lead's scope by default. Add `--agent NAME`
+to preview another configured caller's view. The client wait is an estimate for
+planning. Follow a current local launch command emitted for the Lead. It checks
+the selected site again against the frozen Work, policy, inputs and executable.
+A changed selection calls for a fresh plan from the current Work. An eligible
+handoff uses an already authorized route before starting Work at the other
+site. Enrollment does not grant network access, input transfer or credit on
+another Goal. The synchronous `work check` remains available without enrollment.
+
+A detached launch creates a Linux session for one recorder that owns admission,
+the checker deadline, bounded captures and locked commit. The launch selection
+binds the private registry revision and opaque site ID. Health, capacity and
+labels are used to authorize and explain the launch. The durable admission
+identifies the actual observer with host, boot and PID-namespace comparisons
+and the exact Work, checker policy, input and execution budget bindings. It
+carries no machine label or inventory. Read the Work for the durable admission
+and outcome:
+
+```sh
+exitbind work check-status WORK --json --config CONFIG
+exitbind work check-status WORK --event ADMISSION_SHA256 --duration-ms WAIT_MS --json --config CONFIG
+```
+
+Without an event selector, the reader finds the latest admission and keeps that
+identity while waiting. The optional wait is limited to 60 seconds and leaves
+the original deadline intact. Copy `observationEventSha256` to select the same
+admission from another client. A verified reference requires the original
+verdict, current bindings and both retained streams. A later result for the
+same check slot can make the earlier verdict historical without erasing it.
+A recorded exit code of one remains a checker failure. The reader starts nothing and makes no repair. A
+missing admission or lost recorder leaves execution unresolved. Inspect the
+original Work without replaying the launch. Process supervision uses the
+original host's existing deadline and continuation controls. Ending the waiting
+client leaves the recorder running. A host shutdown or recorder death can leave
+termination or storage proof unavailable.

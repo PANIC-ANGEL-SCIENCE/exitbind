@@ -332,7 +332,13 @@ mod owned_group_recovery;
 mod process_containment;
 #[path = "check_observation_recovery/quarantine.rs"]
 mod quarantine;
+#[cfg(target_os = "linux")]
+#[path = "check_observation_recovery/reconnect.rs"]
+mod reconnect;
 #[path = "check_observation_recovery/replay_and_claims.rs"]
 mod replay_and_claims;
+#[cfg(target_os = "linux")]
+#[path = "check_observation_recovery/sites.rs"]
+mod sites;
 #[path = "check_observation_recovery/stale_reviewer.rs"]
 mod stale_reviewer;
