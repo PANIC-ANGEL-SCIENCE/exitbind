@@ -12,11 +12,11 @@ use serde_json::{json, Value};
 use std::time::{Duration, Instant};
 
 pub(super) fn route(loaded: &Loaded, work: &str, event: Option<&str>) -> crate::emitted::Bounded {
-    let mut args = vec!["work", "check-status", work, "--json"];
+    let mut route = Route::new(["work", "check-status", work, "--json"]);
     if let Some(event) = event {
-        args.extend(["--event", event]);
+        route = route.option_value("--event", event);
     }
-    Route::new(args).config(&loaded.path).within(4096)
+    route.config(&loaded.path).within(4096)
 }
 
 pub(crate) fn read(
