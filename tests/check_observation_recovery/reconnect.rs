@@ -29,6 +29,7 @@ fn check(f: &Fixture, work: &str, event: Option<&str>, wait_ms: &str) -> Value {
 
 #[test]
 fn losing_a_waiter_keeps_one_admission_and_two_readers_cannot_start_the_next_check() {
+    const PRESERVATION_CHECK: &str = "exec sh checker.sh preserved";
     let f = Fixture::new(
         "printf 'launch\n' >> .exitbind/starts; \
          while [ ! -f .exitbind/release ]; do sleep .03; done; \
@@ -46,7 +47,7 @@ fn losing_a_waiter_keeps_one_admission_and_two_readers_cannot_start_the_next_che
             "--preserve-requirement",
             "identity:keep identity",
             "--preservation-check-command",
-            "exec sh checker.sh preserved",
+            PRESERVATION_CHECK,
             "--review-policy",
             "required",
         ],
@@ -55,7 +56,7 @@ fn losing_a_waiter_keeps_one_admission_and_two_readers_cannot_start_the_next_che
     let work = start["work"].as_str().unwrap();
     let scoped = f.give(work, &start["next"], "scoped");
     f.give(work, &scoped["next"], "completed");
-    let launch = configure(&f, work, "15000");
+    let launch = configure(&f, work, "15000", &[PRESERVATION_CHECK]);
     assert_eq!(value(&f.emitted(&launch, b""))["state"], "recorder_started");
     let mut waiter = f
         .command(&[
@@ -126,10 +127,11 @@ fn losing_a_waiter_keeps_one_admission_and_two_readers_cannot_start_the_next_che
         fs::read_to_string(f.root.join(".exitbind/starts")).unwrap(),
         "launch\n"
     );
-    assert_eq!(
-        super::sites::plan(&f, work, "15000", "lead")["sites"][0]["state"],
-        "eligible_local"
-    );
+    let next = super::sites::plan(&f, work, "15000", "lead");
+    assert_eq!(next["requirementId"], "identity");
+    assert_eq!(next["sites"][0]["state"], "eligible_local");
+    assert!(next["sites"][0]["launch"].is_array());
+    assert_eq!(fs::read(f.ledger(work)).unwrap(), ledger);
 
     // Report another result for the same slot through the ordinary Run CLI.
     // Its report is neither a second observed launch nor evidence for A.
@@ -169,7 +171,7 @@ fn losing_a_waiter_keeps_one_admission_and_two_readers_cannot_start_the_next_che
 fn a_discarded_reply_keeps_the_exit_one_and_missing_capture_withholds_the_receipt() {
     let f = Fixture::new("printf 'green progress\n'; printf 'real failure\n' >&2; exit 1");
     let work = f.begin();
-    let launch = configure(&f, &work, "10000");
+    let launch = configure(&f, &work, "10000", &[]);
     assert!(f.emitted(&launch, b"").status.success());
     let lost = check(&f, &work, None, "8000");
     assert_eq!(lost["state"], "completed", "{lost}");
@@ -191,7 +193,7 @@ fn a_discarded_reply_keeps_the_exit_one_and_missing_capture_withholds_the_receip
 fn timeout_and_recorder_loss_stay_distinct() {
     let timeout = Fixture::new("printf started > .exitbind/started; exec sleep 20");
     let work = timeout.begin();
-    let launch = configure(&timeout, &work, "1500");
+    let launch = configure(&timeout, &work, "1500", &[]);
     assert!(timeout.emitted(&launch, b"").status.success());
     let ended = check(&timeout, &work, None, "8000");
     assert_eq!(ended["state"], "timed_out", "{ended}");
@@ -205,7 +207,7 @@ fn timeout_and_recorder_loss_stay_distinct() {
          printf finished > .exitbind/finished",
     );
     let work = loss.begin();
-    let launch = configure(&loss, &work, "15000");
+    let launch = configure(&loss, &work, "15000", &[]);
     assert!(loss.emitted(&launch, b"").status.success());
     wait_until(|| loss.root.join(".exitbind/started").exists());
     let events = loss.events(&work);

@@ -609,12 +609,9 @@ pub(crate) fn verify_lookup(
 ) -> Result<&'static str, String> {
     let path = ledger_path(&loaded.state_root, ledger, false)?;
     let state = snapshot.state();
-    let assessment = crate::run_exit::assess(state)?;
     if claim_path(&path).exists()
-        || !assessment
-            .targets
-            .iter()
-            .any(|target| target.check_event_sha256.as_deref() == check["eventSha256"].as_str())
+        || super::environmental_check::attested(state)
+            .contains(check["eventSha256"].as_str().unwrap_or_default())
         || !super::observer_context::matching(
             &admission["observation"]["observer"]["context"],
             &super::observer_context::current(),
@@ -630,6 +627,8 @@ pub(crate) fn verify_lookup(
     {
         return Ok("stale");
     }
+    // Missing capture is a fact about this original event. Establish it
+    // before asking whether the event still occupies its check slot.
     if check["acquisition"] != "observed"
         || ["stdout", "stderr"]
             .iter()
@@ -644,5 +643,9 @@ pub(crate) fn verify_lookup(
     {
         return Ok("missing_proof");
     }
-    Ok("verified")
+    let current = crate::run_exit::assess(state)?
+        .targets
+        .iter()
+        .any(|target| target.check_event_sha256.as_deref() == check["eventSha256"].as_str());
+    Ok(if current { "verified" } else { "stale" })
 }

@@ -1,4 +1,5 @@
 use super::*;
+use sha2::{Digest, Sha256};
 use std::os::unix::fs::OpenOptionsExt;
 
 pub(super) fn registry(f: &Fixture, value: &Value) {
@@ -40,19 +41,29 @@ pub(super) fn local_site(f: &Fixture, command: &Value) -> Value {
         "projectId":null, "callers":["lead"],"checks":[command], "os":host["os"],"arch":host["arch"],
         "runtimes":["standard"], "observation":{
             "health":"ready","validUntilUnixMs":now+120_000,"processUntilUnixMs":now+120_000,
-            "storageUntilUnixMs":now+240_000,"memoryMib":64,"diskMib":128,
+            "storageUntilUnixMs":now+240_000,"memoryMiB":64,"diskMiB":128,
         }
     })
 }
 
-pub(super) fn configure(f: &Fixture, work: &str, millis: &str) -> Value {
+pub(super) fn configure(f: &Fixture, work: &str, millis: &str, also_allow: &[&str]) -> Value {
     let empty = plan(f, work, millis, "lead");
     assert_eq!(empty["sites"], json!([]));
-    let local = local_site(f, &empty["checkCommandSha256"]);
+    let mut local = local_site(f, &empty["checkCommandSha256"]);
+    local["checks"].as_array_mut().unwrap().extend(
+        also_allow
+            .iter()
+            .map(|command| json!(format!("{:x}", Sha256::digest(command.as_bytes())))),
+    );
     registry(f, &json!({"version":1,"sites":[local]}));
     let choices = plan(f, work, millis, "lead");
     assert_eq!(choices["sites"][0]["state"], "eligible_local", "{choices}");
-    choices["sites"][0]["launch"].clone()
+    emitted_command(&choices["sites"][0]["launch"])
+}
+
+fn emitted_command(command: &Value) -> Value {
+    let argv = command.as_array().expect("expected an emitted argv array");
+    json!({"argv": argv})
 }
 
 #[test]
@@ -121,13 +132,13 @@ fn registrations_are_scoped_and_a_selected_site_must_still_be_eligible() {
     let retained = fs::read(f.ledger(&work)).unwrap();
     inventory["sites"][0]["revoked"] = json!(true);
     registry(&f, &inventory);
-    let refused = f.emitted(launch, b"");
+    let refused = f.emitted(&emitted_command(launch), b"");
     assert!(!refused.status.success());
     let diagnostic = value(&refused);
     assert_eq!(diagnostic["reason"]["code"], "check_selection_mismatch");
     assert_eq!(diagnostic["nextAction"]["readOnly"], true);
     assert!(f
-        .emitted(&diagnostic["nextAction"]["command"], b"")
+        .emitted(&emitted_command(&diagnostic["nextAction"]["command"]), b"")
         .status
         .success());
     assert_eq!(
