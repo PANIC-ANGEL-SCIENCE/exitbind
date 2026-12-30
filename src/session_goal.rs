@@ -306,12 +306,19 @@ fn recovery_time(started: Instant) -> Result<(), String> {
 }
 
 fn recovery_bytes(root: &Path) -> Result<Option<Vec<u8>>, String> {
+    #[cfg(test)]
+    let _acquire = recovery_diagnostic::timer(recovery_diagnostic::Phase::Acquire);
     let relative = relative();
-    match crate::project::path::secure_bytes_observation_bounded(
+    #[cfg(test)]
+    let phase = recovery_diagnostic::byte_read_phases();
+    #[cfg(not(test))]
+    let phase = |_| {};
+    match crate::project::path::secure_bytes_observation_sized(
         root,
         &relative,
         "native recovery Goal journal",
         RECOVERY_MAX_BYTES,
+        phase,
     ) {
         crate::project::path::SecureBytesResult::Bytes(bytes) => Ok(Some(bytes)),
         crate::project::path::SecureBytesResult::Absent(_) => {
@@ -360,12 +367,13 @@ fn recovery_fold(
     observer: &mut impl RecoveryObserver,
     fingerprint: bool,
 ) -> Result<RecoveryFold, String> {
-    #[cfg(test)]
-    let acquire_timer = recovery_diagnostic::timer(recovery_diagnostic::Phase::Acquire);
     let bytes = recovery_bytes(root)?;
+    let acquisition_budget = recovery_time(started);
     #[cfg(test)]
-    drop(acquire_timer);
-    recovery_time(started)?;
+    if acquisition_budget.is_err() {
+        recovery_diagnostic::budget_refusal("afterAcquire");
+    }
+    acquisition_budget?;
     let Some(bytes) = bytes else {
         return Ok(RecoveryFold {
             latest: None,

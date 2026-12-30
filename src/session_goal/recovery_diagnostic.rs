@@ -2,6 +2,7 @@
 // This test-only scope rejects nested diagnostics; see `src/session_goal.rs`.
 //! Scoped, per-thread wall-time observations for the large recovery fixture.
 
+use crate::project::path::ByteReadPhase;
 use std::cell::RefCell;
 use std::marker::PhantomData;
 use std::rc::Rc;
@@ -36,6 +37,9 @@ pub(crate) struct Snapshot {
     pub(crate) processed_record_bytes: usize,
     pub(crate) budget_refusal: Option<&'static str>,
     acquire: Sample,
+    secure_open: Sample,
+    first_read: Sample,
+    confirmation: Sample,
     newlines_time: Sample,
     parse_resolve: Sample,
     validate: Sample,
@@ -169,6 +173,23 @@ fn update(f: impl FnOnce(&mut Snapshot)) {
             f(snapshot);
         }
     });
+}
+
+pub(crate) fn byte_read_phases() -> impl FnMut(ByteReadPhase) {
+    let mut previous = Instant::now();
+    move |phase| {
+        let now = Instant::now();
+        update(|snapshot| {
+            let sample = match phase {
+                ByteReadPhase::SecureOpen => &mut snapshot.secure_open,
+                ByteReadPhase::FirstRead => &mut snapshot.first_read,
+                ByteReadPhase::Confirmation => &mut snapshot.confirmation,
+            };
+            sample.elapsed += now.duration_since(previous);
+            sample.calls += 1;
+        });
+        previous = now;
+    }
 }
 
 pub(crate) fn input_bytes(bytes: usize) {

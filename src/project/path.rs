@@ -85,6 +85,12 @@ pub(crate) enum SecureBytesResult {
     Unsupported(String),
 }
 
+pub(crate) enum ByteReadPhase {
+    SecureOpen,
+    FirstRead,
+    Confirmation,
+}
+
 impl SecureBytesResult {
     fn into_result(self) -> Result<Vec<u8>, String> {
         match self {
@@ -121,6 +127,36 @@ pub(crate) fn secure_bytes_observation_bounded(
     secure_bytes_result(root, requested, label, false, Some(max_bytes), false)
 }
 
+/// Read a bounded journal twice, using the opened file's size only to reserve capacity.
+#[cfg(unix)]
+pub(crate) fn secure_bytes_observation_sized(
+    root: &Path,
+    requested: &str,
+    label: &str,
+    max_bytes: u64,
+    mut phase: impl FnMut(ByteReadPhase),
+) -> SecureBytesResult {
+    let opened = secure_open_with_metadata(root, requested, label, false, false);
+    phase(ByteReadPhase::SecureOpen);
+    let (file, metadata) = match opened {
+        Ok(opened) => opened,
+        Err(error) => return error,
+    };
+    let capacity = usize::try_from(metadata.len().min(max_bytes).saturating_add(1)).unwrap_or(0);
+    observe_bytes(file, label, Some(max_bytes), false, capacity, phase)
+}
+
+#[cfg(not(unix))]
+pub(crate) fn secure_bytes_observation_sized(
+    root: &Path,
+    requested: &str,
+    label: &str,
+    max_bytes: u64,
+    _phase: impl FnMut(ByteReadPhase),
+) -> SecureBytesResult {
+    secure_bytes_observation_bounded(root, requested, label, max_bytes)
+}
+
 /// Managed product content must not alias protected private state. Check the
 /// actual opened descriptor before reading and again before returning bytes.
 pub(crate) fn secure_bytes_observation_single_link_bounded(
@@ -141,35 +177,68 @@ fn secure_bytes_result(
     max_bytes: Option<u64>,
     single_link: bool,
 ) -> SecureBytesResult {
-    use std::os::unix::fs::MetadataExt;
-    let mut file = match secure_open(root, requested, label, canonicalize_root, single_link) {
+    let file = match secure_open(root, requested, label, canonicalize_root, single_link) {
         Ok(file) => file,
         Err(error) => return error,
     };
+    observe_bytes(file, label, max_bytes, single_link, 0, |_| {})
+}
+
+#[cfg(unix)]
+fn read_observation(file: &mut fs::File, limit: u64, capacity: usize) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    if let Err(error) = file
-        .by_ref()
-        .take(max_bytes.unwrap_or(u64::MAX).saturating_add(1))
-        .read_to_end(&mut bytes)
-    {
-        return classify_io_error(error, label);
-    }
-    if let Err(error) = file.seek(SeekFrom::Start(0)) {
-        return classify_io_error(error, label);
-    }
-    let mut confirmation = Vec::new();
-    if let Err(error) = file
-        .by_ref()
-        .take(max_bytes.unwrap_or(u64::MAX).saturating_add(1))
-        .read_to_end(&mut confirmation)
-    {
-        return classify_io_error(error, label);
-    }
-    if max_bytes.is_some_and(|max| bytes.len() as u64 > max || confirmation.len() as u64 > max) {
-        return SecureBytesResult::Unreadable(format!("{label} exceeds its byte bound"));
-    }
-    if bytes != confirmation {
-        return SecureBytesResult::Unreadable(format!("{label} changed while reading"));
+    // A failed reservation falls back to the ordinary growth path.
+    let _ = bytes.try_reserve_exact(capacity);
+    file.take(limit).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+#[cfg(unix)]
+fn observe_bytes(
+    mut file: fs::File,
+    label: &str,
+    max_bytes: Option<u64>,
+    single_link: bool,
+    capacity: usize,
+    mut phase: impl FnMut(ByteReadPhase),
+) -> SecureBytesResult {
+    use std::os::unix::fs::MetadataExt;
+    let limit = max_bytes.unwrap_or(u64::MAX).saturating_add(1);
+    let first = read_observation(&mut file, limit, capacity);
+    phase(ByteReadPhase::FirstRead);
+    let bytes = match first {
+        Ok(bytes) => bytes,
+        Err(error) => return classify_io_error(error, label),
+    };
+    let confirmation_capacity = if capacity == 0 {
+        0
+    } else {
+        bytes
+            .len()
+            .saturating_add(1)
+            .min(usize::try_from(limit).unwrap_or(usize::MAX))
+    };
+    let confirmation = file
+        .seek(SeekFrom::Start(0))
+        .and_then(|_| read_observation(&mut file, limit, confirmation_capacity));
+    let error = match confirmation {
+        Err(error) => Some(classify_io_error(error, label)),
+        Ok(confirmed)
+            if max_bytes
+                .is_some_and(|max| bytes.len() as u64 > max || confirmed.len() as u64 > max) =>
+        {
+            Some(SecureBytesResult::Unreadable(format!(
+                "{label} exceeds its byte bound"
+            )))
+        }
+        Ok(confirmed) if confirmed != bytes => Some(SecureBytesResult::Unreadable(format!(
+            "{label} changed while reading"
+        ))),
+        Ok(_) => None,
+    };
+    phase(ByteReadPhase::Confirmation);
+    if let Some(error) = error {
+        return error;
     }
     if single_link {
         match file.metadata() {
@@ -189,6 +258,18 @@ fn secure_open(
     canonicalize_root: bool,
     single_link: bool,
 ) -> Result<fs::File, SecureBytesResult> {
+    secure_open_with_metadata(root, requested, label, canonicalize_root, single_link)
+        .map(|(file, _)| file)
+}
+
+#[cfg(unix)]
+fn secure_open_with_metadata(
+    root: &Path,
+    requested: &str,
+    label: &str,
+    canonicalize_root: bool,
+    single_link: bool,
+) -> Result<(fs::File, fs::Metadata), SecureBytesResult> {
     use std::fs::File;
     use std::os::unix::fs::MetadataExt;
     use std::os::unix::io::{AsRawFd, FromRawFd};
@@ -207,15 +288,12 @@ fn secure_open(
     }
     let file = unsafe { File::from_raw_fd(descriptor) };
     match file.metadata() {
-        Ok(info) if info.is_file() && (!single_link || info.nlink() == 1) => {}
-        Ok(_) => {
-            return Err(SecureBytesResult::Unsafe(format!(
-                "{label} must be a regular file"
-            )))
-        }
-        Err(error) => return Err(classify_io_error(error, label)),
+        Ok(info) if info.is_file() && (!single_link || info.nlink() == 1) => Ok((file, info)),
+        Ok(_) => Err(SecureBytesResult::Unsafe(format!(
+            "{label} must be a regular file"
+        ))),
+        Err(error) => Err(classify_io_error(error, label)),
     }
-    Ok(file)
 }
 
 /// Create a private file exclusively beneath existing no-follow directories.
@@ -374,6 +452,36 @@ fn normalize_lexical(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn sized_observation_confirms_exact_bytes_and_enforces_the_bound() {
+        let root = crate::test_root::temp("sized-byte-observation");
+        let path = root.join("journal");
+        let original = b"abcd";
+        fs::write(&path, original).unwrap();
+        assert!(matches!(
+            secure_bytes_observation_sized(&root, "journal", "journal", 4, |_| {}),
+            SecureBytesResult::Bytes(bytes) if bytes == original
+        ));
+
+        for (changed, refusal) in [
+            (&b"abce"[..], "changed while reading"),
+            (&b"abc"[..], "changed while reading"),
+            (&b"abcde"[..], "exceeds its byte bound"),
+        ] {
+            fs::write(&path, original).unwrap();
+            let observation =
+                secure_bytes_observation_sized(&root, "journal", "journal", 4, |phase| {
+                    if matches!(phase, ByteReadPhase::FirstRead) {
+                        fs::write(&path, changed).unwrap();
+                    }
+                });
+            assert!(
+                matches!(observation, SecureBytesResult::Unreadable(error) if error.ends_with(refusal))
+            );
+        }
+    }
 
     #[test]
     fn relative_path_allows_only_a_missing_leaf_under_a_real_parent() {

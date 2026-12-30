@@ -341,6 +341,27 @@ fn a_change_record_must_name_its_previous_record_and_rebuild_the_sealed_record()
     assert!(records_from_raw(Some(&format!("{change}\n"))).is_err());
 }
 
+fn timed_recovery_read<T>(
+    call: &str,
+    records: usize,
+    bytes: usize,
+    read: impl FnOnce() -> Result<Option<T>, String>,
+) -> Result<Option<T>, String> {
+    let diagnostic = crate::session_goal::recovery_diagnostic::start();
+    let started = std::time::Instant::now();
+    let result = read();
+    let elapsed = started.elapsed();
+    let snapshot = diagnostic.finish();
+    eprintln!(
+        "recovery_diagnostic call={call} fixture_records={records} fixture_bytes={bytes} reader_elapsed={:?} result={:?} top_level_residual={:?} nested_totals_not_additive=true snapshot={:?}",
+        elapsed,
+        result.as_ref().map(|record| record.is_some()),
+        elapsed.saturating_sub(snapshot.top_level()),
+        snapshot
+    );
+    result
+}
+
 #[test]
 #[ignore = "run alone by the native and affected verification recipes"]
 fn recovery_reads_a_complete_journal_past_the_former_16_mib_bound() {
@@ -355,28 +376,13 @@ fn recovery_reads_a_complete_journal_past_the_former_16_mib_bound() {
     let path = root.join(crate::project::layout_types::state_namespace());
     std::fs::create_dir_all(&path).unwrap();
     std::fs::write(path.join("session-goal.jsonl"), &raw).unwrap();
-    let diagnostic = crate::session_goal::recovery_diagnostic::start();
-    let started = std::time::Instant::now();
-    let first = read_for_recovery(&root);
-    let elapsed = started.elapsed();
-    let snapshot = diagnostic.finish();
-    eprintln!(
-        "recovery_diagnostic call=first fixture_records={} fixture_bytes={} reader_elapsed={:?} result={:?} top_level_residual={:?} nested_totals_not_additive=true snapshot={:?}",
-        records.len(),
-        raw.len(),
-        elapsed,
-        first.as_ref().map(|record| record.is_some()),
-        elapsed.saturating_sub(snapshot.top_level()),
-        snapshot
-    );
+    let first = timed_recovery_read("first", records.len(), raw.len(), || {
+        read_for_recovery(&root)
+    });
     if !matches!(&first, Ok(Some(_))) {
-        let started = std::time::Instant::now();
-        let diagnostic = read_for_recovery(&root);
-        eprintln!(
-            "diagnostic second read_for_recovery {:?}, result {:?}",
-            started.elapsed(),
-            diagnostic.as_ref().map(|record| record.is_some())
-        );
+        let _ = timed_recovery_read("diagnostic-second", records.len(), raw.len(), || {
+            read_for_recovery(&root)
+        });
     }
     let read = first.unwrap().unwrap();
     assert_eq!(&read, records.last().unwrap());
@@ -404,10 +410,11 @@ fn recovery_reads_a_complete_journal_past_the_former_16_mib_bound() {
     owner["sha256"] = json!(crate::evidence::hash::value(&owner));
     std::fs::write(session.root.join("owner.json"), owner.to_string()).unwrap();
     std::fs::write(state.join("session-goal.jsonl"), &raw).unwrap();
-    let snapshot = session
-        .recovery_snapshot(crate::session_goal::native::Access::ReadExisting)
-        .unwrap()
-        .unwrap();
+    let snapshot = timed_recovery_read("native", records.len(), raw.len(), || {
+        session.recovery_snapshot(crate::session_goal::native::Access::ReadExisting)
+    })
+    .unwrap()
+    .unwrap();
     assert_eq!(snapshot.latest.as_ref(), records.last());
     let display = crate::session_goal::display::recovery_metadata(
         &session,
@@ -425,8 +432,10 @@ fn recovery_reads_a_complete_journal_past_the_former_16_mib_bound() {
         "pending":null,"request":null});
     marker["sha256"] = json!(crate::evidence::hash::value(&marker));
     std::fs::write(session.root.join("owner.json"), marker.to_string()).unwrap();
-    let corrected_protocol = session
-        .recovery_snapshot(crate::session_goal::native::Access::ReadExisting)
+    let corrected_protocol =
+        timed_recovery_read("owner-corrected", records.len(), raw.len(), || {
+            session.recovery_snapshot(crate::session_goal::native::Access::ReadExisting)
+        })
         .unwrap()
         .unwrap();
     assert_eq!(corrected_protocol.latest.as_ref(), records.last());
