@@ -64,6 +64,41 @@ def shape_check(item, shape):
             'exact round contour conflicts with measured radii')
 
 
+def signed_number(value):
+    try:
+        return type(value) in (int, float) and math.isfinite(value)
+    except OverflowError:
+        return False
+
+
+def alignment_contract(req):
+    spec = req.get('alignment')
+    require(isinstance(spec, dict), 'alignment requires an explicit anchor contract')
+    require(spec.get('axis') in ('x', 'y'), 'alignment axis must be x or y')
+    require(all(nonempty(spec.get(k)) for k in ('reference', 'target', 'unit')),
+            'alignment requires named anchors and unit')
+    require(spec['reference'] != spec['target'], 'alignment needs distinct anchors')
+    require(signed_number(spec.get('offset')) and signed_number(spec.get('tolerance'))
+            and spec['tolerance'] >= 0, 'alignment needs finite offset and nonnegative tolerance')
+    return spec
+
+
+def alignment_check(item, spec, views):
+    # An optical-only judgment belongs to a separate scoped visual requirement.
+    # These are declared rendered positions, not computed or authenticated pixels.
+    if item['result'] != 'pass':
+        return
+    require(any(v['scale'] == 'use' for v in views), 'alignment pass needs use-size evidence')
+    geom = item.get('geometry')
+    require(isinstance(geom, dict) and geom.get('unit') == spec['unit'],
+            'alignment geometry needs matching unit')
+    ref, target = geom.get('reference_position'), geom.get('target_position')
+    require(signed_number(ref) and signed_number(target), 'alignment positions must be finite numbers')
+    delta = target - ref
+    require(signed_number(delta) and abs(delta - spec['offset']) <= spec['tolerance'],
+            'measured anchor offset exceeds scoped alignment tolerance')
+
+
 def validate(root, data):
     require(isinstance(data, dict), 'outcome review must be an object')
     require(type(data.get('schema_version')) is int and data['schema_version'] == 1,
@@ -75,11 +110,13 @@ def validate(root, data):
     requirements = indexed(data.get('requirements'), 'requirements')
     expected = set()
     for req_id, req in requirements.items():
-        require(req.get('category') in ('shape', 'relational-identity', 'sequence', 'continuity', 'language', 'other'),
+        require(req.get('category') in ('shape', 'relational-identity', 'sequence', 'continuity', 'language', 'alignment', 'other'),
                 'unknown requirement category')
         require(nonempty(req.get('instruction')), 'requirement needs scoped instruction')
         if req['category'] == 'shape':
             require(nonempty(req.get('shape')), 'shape requirement lacks requested silhouette')
+        if req['category'] == 'alignment':
+            alignment_contract(req)
         for target in rows(req.get('targets'), 'requirement targets'):
             aid, location = target.get('artifact_id'), target.get('location')
             require(nonempty(aid) and aid in artifacts and nonempty(location), 'invalid requirement target')
@@ -122,6 +159,8 @@ def validate(root, data):
         req = requirements[key[0]]
         if item['result'] != 'not-tested' and req['category'] == 'shape':
             shape_check(item, req['shape'])
+        if req['category'] == 'alignment':
+            alignment_check(item, alignment_contract(req), [view_map[v] for v in vids])
         if item['result'] != 'not-tested' and req['category'] == 'relational-identity':
             for field in ('observed_relationship', 'interpretation', 'alternative_reading'):
                 require(nonempty(item.get(field)), 'relationship check lacks ' + field)

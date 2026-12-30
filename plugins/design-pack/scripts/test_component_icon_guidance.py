@@ -9,11 +9,16 @@ CONTRACTS = {
     'components.md': ('framework-neutral', 'shipped behavior', 'draft design proposal',
                       'controlled/uncontrolled ownership', 'least invasive supported layer',
                       'primitive → semantic → component', 'actual production components',
-                      'representative downstream composition'),
+                      'representative downstream composition', 'Own alignment in the shared component',
+                      'actual text baselines', 'transition breakpoint'),
     'iconography.md': ('Separate semantic meaning from artwork', 'native use size',
                        'The glyph is not the hit target', 'Classify directionality by meaning',
                        'accessible name', 'license notices', 'not a mandate',
-                       'Automated name or mapping checks cannot establish recognizability'),
+                       'Automated name or mapping checks cannot establish recognizability',
+                       'actual ink bounds', 'optical center', 'symbol–wordmark lockups'),
+    'interface-craft.md': ('Declare anchors', 'Inspect at use size', 'Check geometry independently',
+                           'Stress the relationship', 'Repair the owner', 'unreported surfaces',
+                           'Confirm the check rejects a known wrong case'),
 }
 
 class WrittenContracts(unittest.TestCase):
@@ -29,6 +34,12 @@ class WrittenContracts(unittest.TestCase):
             text = (ROOT / 'skills/design-pack/references' / (name + '.md')).read_text()
             for target in ('components.md', 'iconography.md'):
                 with self.subTest(name=name, target=target): self.assertIn('](' + target + ')', text)
+
+    def test_alignment_route_is_direct_and_reachable(self):
+        root = ROOT / 'skills/design-pack'
+        self.assertIn('](references/interface-craft.md#alignment-pass)', (root / 'SKILL.md').read_text())
+        for name in ('components', 'iconography', 'screen-production', 'product-evolution'):
+            self.assertIn('](interface-craft.md#alignment-pass)', (root / 'references' / (name + '.md')).read_text())
 
     def test_interface_source_roles_and_fallbacks(self):
         refs = ROOT / 'skills/design-pack/references'
@@ -73,5 +84,68 @@ class ComponentIconDeclarations(SyntheticOutcomeCase):
     def test_task_can_have_no_icon_requirement(self):
         self.data = outcome_fixture()
         self.assertEqual(self.result(), [])
+
+class AlignmentDeclarations(SyntheticOutcomeCase):
+    def fixture(self):
+        data = outcome_fixture()
+        add_requirement(data, 'anchor', instruction='Synthetic toolbar label centers differ by -2 CSS px intentionally.',
+                        observation='Synthetic declared layout positions; no UI measured.')
+        req = data['requirements'][-1]
+        req.update(category='alignment', alignment=dict(axis='y', reference='label center',
+                   target='icon slot center', unit='CSS px', offset=-2, tolerance=.5))
+        self.find_anchor(data)['geometry'] = dict(unit='CSS px', reference_position=20, target_position=18)
+        add_requirement(data, 'optical', instruction='Synthetic independent optical fit requirement.',
+                        observation='Synthetic declared optical fit only.')
+        return data
+
+    @staticmethod
+    def find_anchor(data):
+        return next(item for item in data['checks'] if item['requirement_id'] == 'anchor')
+
+    def test_intentional_signed_offset_and_zero_anchor(self):
+        self.assertEqual(self.result(), [])
+        self.check_for('anchor')['geometry'].update(reference_position=0, target_position=-2.5)
+        self.assertEqual(self.result(), [])
+
+    def test_out_of_tolerance_despite_declared_pass(self):
+        self.check_for('anchor')['geometry']['target_position'] = 21
+        self.assertTrue(self.result())
+
+    def test_missing_positions_wrong_units_and_boolean_rejected(self):
+        for change in ({'target_position': None}, {'unit': 'points'}, {'reference_position': True}):
+            with self.subTest(change=change):
+                self.data = self.fixture()
+                self.check_for('anchor')['geometry'].update(change)
+                self.assertTrue(self.result())
+        del self.check_for('anchor')['geometry']
+        self.assertTrue(self.result())
+
+    def test_no_use_size_view_rejected(self):
+        self.data['views'][0]['scale'] = 'detail'
+        self.assertTrue(self.result())
+
+    def test_invalid_contract_rejected(self):
+        for change in ({'tolerance': -1}, {'axis': 'z'}, {'target': 'label center'}, {'offset': None}):
+            self.data = self.fixture()
+            self.data['requirements'][-2]['alignment'].update(change)
+            with self.subTest(change=change): self.assertTrue(self.result())
+
+    def test_geometry_does_not_replace_optical_fit_or_unchecked_sibling(self):
+        self.check_for('optical')['result'] = 'fail'
+        self.assertTrue(self.result())
+        self.data = self.fixture()
+        self.data['requirements'][-2]['targets'].append(dict(artifact_id='sample', location='adjacent sibling'))
+        self.assertTrue(self.result())
+
+    def test_honest_failed_and_untested_in_rework(self):
+        self.data['status'] = 'rework'
+        self.check_for('anchor')['result'] = 'fail'
+        self.check_for('anchor')['geometry']['target_position'] = 21
+        self.assertEqual(self.result(), [])
+        self.check_for('anchor').update(result='not-tested', view_ids=[])
+        self.assertEqual(self.result(), [])
+        self.data['status'] = 'ready-for-user-review'
+        self.assertTrue(self.result())
+
 
 if __name__ == '__main__': unittest.main()

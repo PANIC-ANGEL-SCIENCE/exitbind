@@ -371,6 +371,12 @@ Synthetic tests cannot determine these conditions from real history or pixels. T
 - No configured fashion profile: proceed from the current task, not an invented private preference.
 - Saved default conflicts with current task: apply the explicit task choice without erasing unrelated valid defaults.
 
+## Alignment regression exercise
+
+Give a maker a toolbar with equal square viewBoxes containing a padded raster mark, asymmetric filled triangle, thin magnifier and dense outlined symbol; beside it place a mixed-script label button, a symbol–wordmark lockup, and a count changing from 9 to 100. The owner only reports the triangle. Inspect a use-size strip and the integrated screen for other failures, compare actual ink versus slot and hit target, preserve intentionally uneven artwork, and verify the declared anchor offset and optical observation separately. Fail if equal wrapper geometry alone is accepted, mark scale changes the target, or the maker forces all symbols to equal black area.
+
+Use a second fixture with a long product name, optional controls, an overlay at the safe-area edge and narrow/wide widths around a layout transition. Include a shared selected/pending control and opening/closing animation. Recover the same current view across states, then intentionally skew one anchor beyond the project tolerance: the geometry regression must reject it even if click behavior passes and the baseline was previously approved. Unmeasurable optical fit is reviewed directly at use size; a declared pass or screenshot similarity is not evidence that a human or model really inspected it.
+
 ## Component and icon exercises
 
 Give an existing component library with an older draft describing an option absent from the installed API. Ask for a long-label action, a pending state and a theme change. Inspect whether the maker checks the installed contract, uses a supported customization layer and preserves behavior rather than inventing a prop or rebuilding the entire library. Check source, docs and examples together. A custom composition may be correct; dependency adoption is not a scoring target.

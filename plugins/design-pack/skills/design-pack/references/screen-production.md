@@ -36,6 +36,8 @@ Prefer editable screen source with live text, meaningful layers and reusable ori
 
 Use [Mockup Image](../../mockup-image/SKILL.md) for imagery and its [generation contract](../../mockup-image/references/generation-contract.md) for actual image conditioning. Preserve native originals. Correct a text/layout issue in the text/layout source where possible instead of regenerating the photograph with the entire screen. Whole-image edits may be appropriate when requested or the composition itself changes; inspect unchanged regions for collateral degradation.
 
+For icon, button, toolbar, wordmark or layout changes, apply the [alignment pass](interface-craft.md#alignment-pass) before delivery, including representative neighboring controls not explicitly criticized. Inspect real chrome, content and safe areas as one composition; an isolated asset specimen cannot establish screen-level alignment.
+
 ## Review from product scale outward
 
 Open the screen without presentation hardware. Check the intended visual proposition, actual-script weight and line breaks, object associations, selection/detail/return continuity and relevant difficult inputs. Then review its board placement: natural proportions, readable scale and crop. The latter cannot rescue defects in the former.

@@ -63,7 +63,7 @@ The [outcome review](skills/design-pack/templates/outcome-review.json) is a sepa
 python3 scripts/check_outcome.py --project-root /absolute/private/project --evidence outcome-review.json
 ```
 
-- `contract_source` identifies the current task instruction. `requirements` use unique IDs, an instruction, a category (`shape`, `relational-identity`, `sequence`, `continuity`, `language` or `other`) and exact `targets` containing `artifact_id` and `location`. Shape requirements also state the requested `shape`. No shape or culture is inferred by the checker.
+- `contract_source` identifies the current task instruction. `requirements` use unique IDs, an instruction, a category (`shape`, `relational-identity`, `sequence`, `continuity`, `language`, `alignment` or `other`) and exact `targets` containing `artifact_id` and `location`. Shape requirements also state the requested `shape`. No shape or culture is inferred by the checker.
 - `artifacts` have unique IDs, local `path`, `sha256`, `kind` (`raster` or `pdf`) and positive declared `produced_seq`. Raster signatures and file hashes are checked. PDF signature/hash checking does not parse, render or validate the document. Renders remain required for visual observations.
 - `views` bind an artifact ID/hash to a later declared `seq`, `evidence_type: image-view`, `view_tool_result_id` and `scale` (`overview`, `use` or `detail`). Tool IDs and event timing are self-reported, not authenticated execution.
 - `checks` cover every scoped requirement/target exactly once, using the same ID/location, a `result` (`pass`, `fail`, `not-tested`), concrete `observation` and relevant `view_ids`. Untested checks record the gap and may have no view. A shape observation includes `contour_observation` and `affordance_observation`; passing explicit circles/capsules also supply finite `geometry` width, height, unit and four `effective_corner_radii`. These are actual used circular radii, not declared CSS values or approximate screenshot guesses. The test checks their mathematical consistency, not pixels. Other requested shapes use their visual observations; the checker does not pretend to measure arbitrary contours. Relationship checks separate `observed_relationship`, `interpretation` and `alternative_reading`; their honesty and freedom from stereotypes still need human/model judgment.
@@ -181,6 +181,14 @@ Private-fashion tests cover written loading/precedence/status boundaries and syn
 ## Maintenance coverage (0.7.24)
 
 The typography suite protects concrete required-script methods and public-only usability in the written guidance; it does not inspect rendered text. Shared outcome support tests exercise independent fixture values, unambiguous requirement lookup, order independence and existing readiness refusal. They do not prove maker consumption or aesthetic improvement.
+
+## Alignment coverage (0.7.30)
+
+Use a task-scoped requirement with `category: alignment` and an `alignment` object such as
+`{"axis":"y","reference":"label center","target":"icon slot center","unit":"CSS px","offset":-2,"tolerance":0.5}`.
+These values are synthetic examples only, not recommended defaults. Specify the intended signed target-minus-reference offset and justified tolerance before measurement. The passing check's `geometry` object supplies `unit`, `reference_position` and `target_position` from the same rendered coordinate system, and its existing `view_ids` must include a bound use-size view. Zero and negative positions are valid. Multiple scoped anchor pairs or sibling states use separate requirements/targets. A failed or not-tested relation remains honest rework; it cannot be ready. Optical fit is an independent visual requirement (category `other`), not deduced from geometry. Existing receipts need no change.
+
+The component/icon tests exercise direct routing, separate optical/geometry requirements, signed intentional offsets, displacement beyond tolerance, invalid/missing declarations, unreviewed siblings and honest rework. The gate validates declared numbers and the existing evidence linkage, not a physical measurement, actual screenshot, source code, optical correctness or agent behavior. Use project-owned rendered layout assertions and use-size review to detect real defects. No product-specific tolerance or new required runtime hook.
 
 ## Component and icon coverage
 

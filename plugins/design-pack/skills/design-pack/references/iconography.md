@@ -20,6 +20,14 @@ Compare marks at native use size, next to actual label glyphs and neighboring ic
 
 Outline, filled and other treatments may indicate selection or simply belong to the identity. Define that relationship instead of universally using fill for selected or outline for default. Preserve recognition across variants; supplement state with text, shape or programmatic state as appropriate. Decorative detail should not obscure the action.
 
+## Specify the visible mark, not just its frame
+
+Record the source canvas/viewBox and the actual ink bounds (including stroke, excluding transparent padding and decorative shadow), intended icon slot and target. For raster artwork inspect the alpha silhouette; for outlined SVG inspect rendered extents including stroke joins. Compare asymmetric, dense and sparse marks at native size, first isolated and then beside type and siblings. A centered viewBox can contain off-center ink. A bounding-box center is a measurement, not the optical center of a triangle, arrow, magnifier or asymmetric brand mark.
+
+Choose a family-specific optical keyline, visible height/width range and perceived stroke/weight; document deliberate optical offset or scale with a rendered specimen and keep the hit target unchanged. Keep an icon-only control centered by its glyph rather than a text line box. Do not compensate with arbitrary per-instance margins or normalize all artwork to a common filled area. For symbol–wordmark lockups compare ink height, optical vertical center, cap-height/baseline and gap, not font-size versus the asset canvas; preserve intentional asymmetry and distinctive proportions. Apply the same comparison at small and large lockup sizes and on intended backgrounds. Where a symbol changes state (open/closed, selected/unselected, lock/unlock), retain a stable anchor and review the intermediate frame as well as endpoints.
+
+Use the [alignment pass](interface-craft.md#alignment-pass) for neighbors and the resulting screen.
+
 ## Keep artwork separate from the interactive contract
 
 The containing button or link owns role, activation, keyboard behavior, target, focus and accessible name. The glyph is not the hit target. Keep target size and spacing appropriate to the actual platform and accessibility requirements even when the mark is visually small. Check focus-ring clipping and overlapping targets, not just declared dimensions.

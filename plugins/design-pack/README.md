@@ -1,4 +1,4 @@
-# Design Pack 0.7.29 candidate
+# Design Pack 0.7.30 candidate
 
 A skills-only design partner for turning real content and inspected references into deliberate visual work. It covers interfaces, portfolio presentations, brand, editorial, diagrams, objects, spaces, fashion, motion, sound and 3D. Start at [Design Pack](skills/design-pack/SKILL.md) and load only relevant [methods](skills/design-pack/references/methods.md).
 
@@ -8,6 +8,7 @@ New or substantially rejected directions need construction, not another page of 
 
 - [Background removal](skills/mockup-image/references/background-removal.md): preserve original subject detail, refine alpha locally and review translucency and edges on real composite backgrounds.
 - [Components](skills/design-pack/references/components.md) and [iconography](skills/design-pack/references/iconography.md): source-aware UI contracts, supported customization, meaningful symbols and actual-size optical review without adopting a required library.
+- [Alignment pass](skills/design-pack/references/interface-craft.md#alignment-pass): explicit rendered anchors, optical comparison, sibling/state review and focused regression evidence for icons and controls.
 - [Product evolution](skills/design-pack/references/product-evolution.md): compare a working baseline, protect existing behavior, and verify a targeted improvement in the integrated flow.
 - [Screen production](skills/design-pack/references/screen-production.md): develop the product relationship and meaningful action/state changes alongside the presentation when they affect one another.
 - [Portfolio presentation](skills/design-pack/references/portfolio-presentation.md): compose distinct narrative/evidence roles, not repeated hardware by default.

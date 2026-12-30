@@ -38,6 +38,12 @@ Inspect control rhythm as a relationship: label baseline, icon mass, padding, ga
 
 An owned fork/ejected component carries an upstream version, license, maintenance owner and a future comparison path. Do not copy dependencies, private code or artwork just because an upstream tool can export them. No installation or publication permission follows from this method.
 
+## Own alignment in the shared component
+
+Declare the control's outer surface, hit target, icon slot, label line box, content baseline/center, leading/trailing padding, and accessory/count anchor separately. For each group decide the shared horizontal or vertical line: centers for same-role icon controls, actual text baselines for aligned text, an edge for aligned panels, or an explicitly different anchor for a distinct hierarchy. Preserve the intended difference between text and icon-only buttons; equal height is not equal width. Set the group relationship at the parent layout and the internal relationship in the shared component; avoid scattered translate/margin patches that break unrelated instances. Use logical insets and real font metrics, not a baseline inferred from a CSS box.
+
+Before and after a changed shared component, inspect every affected family and representative sibling compositions, including pending/disabled/selected, counts of different widths, focus, open/closed, dark/light and relevant breakpoints. Check that icon and label do not move when the neighboring badge changes digits, a spinner replaces an icon, a border appears or text translates. Use flexible tracks with a defined minimum, wrap/reflow or an intentional overflow rule rather than squeezing a useful label to single-character lines. For a narrow layout, inspect near the transition breakpoint, not only an ideal mobile and desktop viewport. Follow the [alignment pass](interface-craft.md#alignment-pass); keep unaffected variants visible in the review.
+
 ## Make customization testable and discoverable
 
 Maintain one compact component contract near the implementation: purpose, imports, anatomy, supported props/slots, reachable states, keyboard/focus behavior, tokens, examples, limitations and current version. Reuse an existing documentation format rather than adding a parallel database. Provide minimal working examples with real content and a difficult case. Keep source, public exports, docs and tests synchronized when the contract changes.

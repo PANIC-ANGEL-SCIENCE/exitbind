@@ -7,6 +7,10 @@ publication, host activation, visual improvement or user acceptance. Each entry
 retains the limits stated when it was written. Current methods live in the
 linked skills and references; historical notes do not replace them.
 
+## 0.7.30
+
+Add a direct alignment route for icon, brand, control and layout work: distinguish canvas, ink, optical center, target and text/layout anchors; compare current siblings, state transitions and constrained widths; repair the owning layer. Optional outcome checks can reject an out-of-tolerance measured anchor declaration while optical judgment stays a separate image-view requirement. No universal offset, tolerance, icon grid or private project data is shipped. These source checks do not prove a product's pixels were repaired, host activation or visual improvement.
+
 ## 0.7.29
 
 Add a selectable existing-product improvement method, lightweight private worksheet and evaluation briefs. Separate fresh evidence, preserved behavior and craft review; coordinate only independent work. These are guidance and distribution changes, not a demonstrated behavior or quality gain.

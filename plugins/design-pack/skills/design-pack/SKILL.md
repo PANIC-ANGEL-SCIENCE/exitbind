@@ -21,6 +21,8 @@ For new or rejected work, read [design judgment](references/design-judgment.md).
 
 Never mark focus, selection or status with a vertical edge stripe in a list, table or ledger. Preserve ordinary table rules and use visible keyboard focus, row fill, text, icons or badges. Verify rendered focus and selection without the stripe.
 
+For changed icons, wordmarks, buttons or layouts, use the [alignment pass](references/interface-craft.md#alignment-pass): visible ink, shared anchors, sibling states and actual use-size review.
+
 ## Work visibly
 
 Explore with real content, then build and inspect. Let the uncertainty determine asset- or composition-first work. Keep clean masters for precision and reuse, build connected sequences before isolated boards, and honor requested control silhouettes and names.
