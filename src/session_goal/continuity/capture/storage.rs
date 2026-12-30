@@ -131,7 +131,7 @@ fn prune(intents: &mut Vec<Value>, version: u64) {
 fn with_container<T>(
     loaded: &Loaded,
     retry: bool,
-    action: impl FnOnce(&mut Vec<Value>) -> Result<T, String>,
+    action: impl FnOnce(&mut Vec<Value>) -> Result<(T, bool), String>,
 ) -> Result<T, String> {
     let ledger = crate::run::ledger::ledger_path(&loaded.state_root, &relative(), true)?;
     crate::run::ledger::with_lock(&ledger, || {
@@ -140,14 +140,18 @@ fn with_container<T>(
         if upgrading && !can_upgrade(&container.intents) {
             return Err("child intent upgrade requires every sibling to be known ended and without a pending result".into());
         }
-        let result = action(&mut container.intents)?;
+        let (result, changed) = action(&mut container.intents)?;
         if upgrading {
             container.envelope["version"] = json!(2);
         }
         let version = container.envelope["version"]
             .as_u64()
             .ok_or("child intent version is unavailable")?;
+        let count = container.intents.len();
         prune(&mut container.intents, version);
+        if !changed && !upgrading && count == container.intents.len() {
+            return Ok(result);
+        }
         if version == 2 {
             save_v2(loaded, &container)?;
         } else {
@@ -162,7 +166,20 @@ pub(super) fn with_intents<T>(
     loaded: &Loaded,
     action: impl FnOnce(&mut Vec<Value>) -> Result<T, String>,
 ) -> Result<T, String> {
-    with_container(loaded, false, action)
+    with_container(loaded, false, |intents| {
+        action(intents).map(|result| (result, true))
+    })
+}
+
+/// Skip a save only when selection and pruning both leave the container intact.
+pub(super) fn with_intents_if_changed<T>(
+    loaded: &Loaded,
+    action: impl FnOnce(&mut Vec<Value>, &mut bool) -> Result<T, String>,
+) -> Result<T, String> {
+    with_container(loaded, false, |intents| {
+        let mut changed = false;
+        action(intents, &mut changed).map(|result| (result, changed))
+    })
 }
 
 /// Only an explicit eligible retry upgrades the state-root container.
@@ -170,7 +187,9 @@ pub(super) fn with_retry_intents<T>(
     loaded: &Loaded,
     action: impl FnOnce(&mut Vec<Value>) -> Result<T, String>,
 ) -> Result<T, String> {
-    with_container(loaded, true, action)
+    with_container(loaded, true, |intents| {
+        action(intents).map(|result| (result, true))
+    })
 }
 
 /// Record the single retry return attempt while the caller holds the intent
@@ -187,6 +206,50 @@ pub(super) fn checkpoint_retry_return(loaded: &Loaded, intents: &[Value]) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unchanged_selection_skips_save_but_pruning_and_mutation_persist() {
+        let root = crate::test_root::temp("child-intent-selection");
+        let loaded = crate::config::from_source(
+            root.join("exitbind.json"),
+            json!({
+                "version": 1,
+                "project": {"root": "."},
+                "orchestration": {"lead": "worker", "maxParallel": 1},
+                "agents": {"worker": {"profile": "worker.md", "purpose": "work",
+                    "retention": "task", "crossContext": "none"}},
+                "workflows": {"change": {"workers": ["worker"]}}
+            })
+            .to_string(),
+            "child-intent selection test",
+        )
+        .unwrap();
+        let path = loaded.state_root.join(relative());
+        crate::project::portability::create_private_directory(path.parent().unwrap()).unwrap();
+
+        with_intents_if_changed(&loaded, |_, _| Ok(())).unwrap();
+        assert!(!path.exists());
+
+        let active = json!({"id": "active", "state": "prepared"});
+        with_intents_if_changed(&loaded, |intents, changed| {
+            intents.push(active.clone());
+            *changed = true;
+            Ok(())
+        })
+        .unwrap();
+        let mut container = read(&loaded).unwrap();
+        assert_eq!(container.intents.as_slice(), std::slice::from_ref(&active));
+
+        container
+            .intents
+            .extend((0..MAX_KEPT).map(|index| json!({"id": index, "state": "superseded"})));
+        save(&loaded, &container).unwrap();
+        with_intents_if_changed(&loaded, |_, _| Ok(())).unwrap();
+        let pruned = load(&loaded).unwrap();
+        assert_eq!(pruned.len(), MAX_KEPT);
+        assert_eq!(pruned[0], active);
+        assert!(pruned.iter().all(|intent| intent["id"] != 0));
+    }
 
     #[test]
     fn upgrade_requires_known_ended_siblings_and_no_pending_result() {

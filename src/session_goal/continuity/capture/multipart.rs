@@ -2,7 +2,7 @@
 // Refuses ambiguous multipart identities; see `src/session_goal/continuity/capture.rs`.
 //! Pending Claude delivery belongs to the already claimed child intent.
 
-use super::{context, delivery, load, text, with_intents};
+use super::{context, delivery, load, storage::with_intents_if_changed, text, with_intents};
 use crate::{
     config::Loaded,
     evidence::hash,
@@ -188,13 +188,14 @@ pub(super) fn select(
         return Ok(None);
     };
     let result = crate::work::launch_fence::with_live_work(loaded, &work, || {
-        with_intents(loaded, |intents| {
+        with_intents_if_changed(loaded, |intents, changed| {
             let Some(index) = owned_index(intents, payload)? else {
                 return Ok(Ok(None));
             };
             let intent = &mut intents[index];
             if intent["work"] != work {
                 invalidate_intent(intent);
+                *changed = true;
                 return Ok(Err(
                     "child multipart Work identity does not match its fence",
                 ));
@@ -213,6 +214,7 @@ pub(super) fn select(
                 || !current(loaded, intent, &saved)
             {
                 invalidate_intent(intent);
+                *changed = true;
                 return Ok(Err(
                     "child multipart facts or identity changed before emission",
                 ));
@@ -232,6 +234,7 @@ pub(super) fn select(
                     || pending["partSha256"] != json!(part_hashes)
                 {
                     invalidate_intent(intent);
+                    *changed = true;
                     return Ok(Err(
                         "child multipart bundle does not match the selected bundle",
                     ));
@@ -242,6 +245,7 @@ pub(super) fn select(
                     "bundleSha256":bundle.digest, "parts":bundle.parts,
                     "partSha256":part_hashes, "receipts":vec![Value::Null; bundle.parts.len()]
                 });
+                *changed = true;
             }
             let Some((part, digest)) = bundle.parts.get(slot).zip(part_hashes.get(slot)) else {
                 return Ok(Ok(None));
