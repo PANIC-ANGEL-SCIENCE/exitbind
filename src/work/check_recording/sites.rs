@@ -35,6 +35,7 @@ struct Needs {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Site {
+    delegation: Option<Delegation>,
     id: String,
     label: String,
     host_sha256: String,
@@ -48,6 +49,14 @@ struct Site {
     arch: String,
     runtimes: Vec<String>,
     observation: Option<Observation>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Delegation {
+    public_key: String,
+    executable_sha256: String,
+    config_sha256: String,
 }
 
 #[derive(Deserialize)]
@@ -116,6 +125,11 @@ impl Inventory {
                     || !label(&site.label)
                     || !ids.insert(&site.id)
                     || site.checks.iter().any(|key| !digest(key))
+                    || site.delegation.as_ref().is_some_and(|delegate| {
+                        !digest(&delegate.executable_sha256)
+                            || !digest(&delegate.config_sha256)
+                            || !crate::run::remote_check::key(&delegate.public_key)
+                    })
             })
         {
             return Err("Invalid or duplicate check site registration".into());
@@ -136,10 +150,69 @@ impl Inventory {
                     "site":site.id, "label":site.label, "projectId":site.project_id,
                     "callers":site.callers, "checks":site.checks, "revoked":site.revoked,
                     "expiresUnixMs":site.expires_unix_ms, "observed":site.observation.is_some(),
+                    "delegationProtocol":site.delegation.as_ref().map(|_| 1),
                 })
             })
             .collect();
         json!({"visibility":"private operator inventory", "sites":sites})
+    }
+
+    pub(super) fn delegation(
+        &self,
+        loaded: &Loaded,
+        site_id: &str,
+        caller: &str,
+        command: &str,
+        now: u64,
+        launch_timeout: Option<u64>,
+    ) -> Result<(crate::run::remote_check::Endpoint, u64), String> {
+        let site = self
+            .registry
+            .sites
+            .iter()
+            .find(|site| {
+                site.id == site_id
+                    && site.project_id == loaded.project_id
+                    && loaded.agent(caller).is_some()
+                    && site.callers.iter().any(|key| key == caller)
+                    && site.checks.iter().any(|hash| hash == command)
+                    && site.os == "linux"
+                    && !site.revoked
+                    && site.expires_unix_ms.map_or(true, |expiry| now < expiry)
+            })
+            .ok_or("Delegation site is outside current project, caller or check authority")?;
+        let delegate = site
+            .delegation
+            .as_ref()
+            .ok_or("Site does not support authenticated check delegation")?;
+        let storage = site
+            .observation
+            .as_ref()
+            .ok_or("Site has no verified storage lifetime")?;
+        if let Some(timeout) = launch_timeout {
+            let choices = self.select(loaded, caller, command, timeout, now)?;
+            if !choices.iter().any(|choice| {
+                choice["site"] == site_id
+                    && matches!(
+                        choice["state"].as_str(),
+                        Some("eligible_local" | "eligible_handoff")
+                    )
+            }) {
+                return Err("Delegation site is ineligible at launch".into());
+            }
+        }
+        Ok((
+            crate::run::remote_check::Endpoint {
+                site: site.id.clone(),
+                host_sha256: site.host_sha256.clone(),
+                executable_sha256: delegate.executable_sha256.clone(),
+                config_sha256: delegate.config_sha256.clone(),
+                public_key: delegate.public_key.clone(),
+            },
+            storage
+                .storage_until_unix_ms
+                .min(site.expires_unix_ms.unwrap_or(u64::MAX)),
+        ))
     }
 
     pub(super) fn select(

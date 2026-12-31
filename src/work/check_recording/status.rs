@@ -61,6 +61,10 @@ fn inspect(
     selected: Option<&str>,
 ) -> Result<Value, String> {
     let (_, events, source) = run::ledger::load(loaded, ledger)?;
+    if let Some(view) = run::remote_check::status(loaded, work, ledger, &events, &source, selected)?
+    {
+        return Ok(view);
+    }
     let admission = events.iter().rev().find(|event| {
         event["action"] == "check_observation"
             && selected.map_or(true, |id| event["eventSha256"].as_str() == Some(id))

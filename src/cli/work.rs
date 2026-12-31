@@ -2524,7 +2524,7 @@ pub(super) fn work_command(l: &config::Loaded, a: &Arguments) -> Result<(), Stri
         "work requires begin, next, detail, closeout, act, bind, child, permit, replan, evidence, sensor-request, sensor-result, return, disposition, check, validate, expand, resume, supersede, or link-session",
     )?;
     match action {
-        "check-site-identity" | "check-sites" | "check-plan" | "check-start" | "check-record" | "check-status" => {
+        "check-site-identity" | "check-sites" | "check-plan" | "check-start" | "check-record" | "check-status" | "check-delegate" | "check-execute" | "check-import" => {
             check_recording::command(l, a, action)
         }
         "quarantine" | "quarantine-followup" => work_quarantine::command(l, a),

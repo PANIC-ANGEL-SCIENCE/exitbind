@@ -42,8 +42,32 @@ pub(super) fn command(loaded: &config::Loaded, a: &Arguments, action: &str) -> R
             check_recording::local_identity()?
         });
     }
+    use check_recording::delegated;
+    if action == "check-execute" {
+        args::assert_options(action, a, &["config", "json"])?;
+        args::assert_positionals(action, a, 1)?;
+        return print_json(&delegated::execute(loaded)?);
+    }
     let work = positional(a, 1, "Check recording requires WORK")?;
     let result = match action {
+        "check-delegate" => {
+            args::assert_options(action, a, &["config", "json", "timeout-ms"])?;
+            args::assert_positionals(action, a, 4)?;
+            let origin = positional(a, 2, "Delegation requires the original SITE")?;
+            let observer = positional(a, 3, "Delegation requires the observing SITE")?;
+            delegated::admit(
+                loaded,
+                work,
+                origin,
+                observer,
+                run::check_observation::timeout(get("timeout-ms"))?,
+            )?
+        }
+        "check-import" => {
+            args::assert_options(action, a, &["config", "json"])?;
+            args::assert_positionals(action, a, 2)?;
+            delegated::import(loaded, work)?
+        }
         "check-plan" => {
             args::assert_options(
                 action,

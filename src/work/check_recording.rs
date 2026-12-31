@@ -10,6 +10,7 @@ use crate::{
 };
 use serde_json::{json, Value};
 
+pub(crate) mod delegated;
 mod recorder;
 mod sites;
 mod status;

@@ -45,6 +45,8 @@ pub fn validate_event(event: &Value, previous: Option<&Value>, line: usize) -> R
             | "check_observation_failed"
             | "check_observation_recovered"
             | "check_observation_caller_lost"
+            | crate::run::remote_check::ADMITTED
+            | crate::run::remote_check::FAILED
             | "pre_return_admitted"
             | "pre_return_reconciled"
     ) {
@@ -98,6 +100,11 @@ pub fn validate_event(event: &Value, previous: Option<&Value>, line: usize) -> R
     }
     let shape = if event["action"] == "start" {
         validate_start_version(event, line, version.unwrap_or_default())
+    } else if matches!(
+        action,
+        crate::run::remote_check::ADMITTED | crate::run::remote_check::FAILED
+    ) {
+        crate::run::remote_check::validate_event(event)
     } else if action == "check_observation_recovered" {
         crate::run::check_recovery::validate(event)
     } else if action == crate::run::lost_observation::ACTION {

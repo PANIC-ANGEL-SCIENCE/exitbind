@@ -96,6 +96,7 @@ fn validate_check_event_v4(event: &Value, line: usize) -> Result<(), String> {
     if let Some(object) = parsed.as_object_mut() {
         object.remove("observationEventSha256");
         object.remove("reviewReceipt");
+        object.remove(crate::run::remote_check::FIELD);
     }
     let record: CheckObservationV4 = serde_json::from_value(parsed)
         .map_err(|_| format!("invalid run ledger line {line}: malformed check event"))?;
@@ -121,6 +122,7 @@ fn validate_check_event_v4(event: &Value, line: usize) -> Result<(), String> {
         "durationMs",
         "observationEventSha256",
         "reviewReceipt",
+        crate::run::remote_check::FIELD,
         "stdout",
         "stderr",
         "previousEventSha256",

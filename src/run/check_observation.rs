@@ -189,6 +189,11 @@ pub(super) fn admit(
     // The recorder's identity is durably part of the admission: if this
     // process ends before recording the outcome, the next check can tell the
     // observer ended instead of refusing forever.
+    if state["delegatedCheck"]["observation"]["payload"].is_string()
+        && crate::run::remote_check::blocks_local(state, &identity)?
+    {
+        return Err("The current full-check slot is owned by its delegated observation".into());
+    }
     let observer = crate::host::codex_exec::observer_identity();
     let details = json!({"binding": identity, "timeoutMs": timeout_ms,
         "perStreamBytes": crate::run_value::MAX_CAPTURE_BYTES, "combinedBytes": 16 * 1_048_576,

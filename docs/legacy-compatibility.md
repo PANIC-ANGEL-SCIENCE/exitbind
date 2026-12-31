@@ -161,3 +161,12 @@ records, test incompatible-reader refusal where the older reader is available,
 and document rollback and mixed-version limits in the release notes. These
 checks do not reconstruct historical evidence or make an old reader support a
 new record.
+
+### Delegated full-check evidence
+
+A Work using a delegated check has an explicit admission event and may have a
+signed receipt for that same attempt. Use a compatible reader for that Work.
+An older reader refuses the new event. Local observations and historical
+caller reports retain their original provenance and credit rules. Keep each
+active Work on its pinned governor and keep the participating registrations
+with the isolated configurations that use them.

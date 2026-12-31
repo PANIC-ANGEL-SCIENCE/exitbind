@@ -307,6 +307,9 @@ pub(super) fn apply(state: &mut Value, event: &Value) -> Result<(), String> {
 }
 
 pub(super) fn checked(state: &mut Value, event: &Value) -> Result<(), String> {
+    if crate::run::remote_check::complete(state, event)? {
+        return Ok(());
+    }
     if state["checkObservation"].is_object() {
         let current = &state["checkObservation"];
         let binding = &current["binding"];

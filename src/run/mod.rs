@@ -44,6 +44,7 @@ pub(crate) mod preservation_assignment;
 pub(crate) mod progress;
 pub(crate) mod quarantine;
 mod reducer;
+pub(crate) mod remote_check;
 mod repair_recovery;
 mod result_reference;
 pub(crate) mod state;
@@ -84,7 +85,20 @@ pub(crate) use self::view::{human_explain, human_status, terminal_display};
 pub use self::view::{replace_check_contract, replace_pre_return_contract};
 
 pub use self::error::DriftError;
-pub use self::event_detail::inspect_event;
+pub fn inspect_event(
+    loaded: &Loaded,
+    ledger: &str,
+    event_sha256: &str,
+) -> Result<serde_json::Value, String> {
+    let mut detail = event_detail::inspect_event(loaded, ledger, event_sha256)?;
+    if let Some(receipt) = remote_check::verify_inspection(&detail["event"])? {
+        detail["evidence"]
+            .as_array_mut()
+            .ok_or("Work evidence is unavailable")?
+            .push(receipt);
+    }
+    Ok(detail)
+}
 pub(crate) use self::evidence_identity::validate_governor_identity as validate_evidence_governor_identity;
 use self::ledger::{
     append, claim_path, ledger_path, load, load_at, obtain_claim, predecessor, rollback_claim,

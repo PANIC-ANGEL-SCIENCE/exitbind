@@ -320,6 +320,9 @@ fn select_fixture_contract(f: &Fixture) {
 
 #[path = "check_observation_recovery/admission_and_recovery.rs"]
 mod admission_and_recovery;
+#[cfg(target_os = "linux")]
+#[path = "check_observation_recovery/delegated.rs"]
+mod delegated;
 #[path = "check_observation_recovery/drift_and_retry_limits.rs"]
 mod drift_and_retry_limits;
 #[path = "check_observation_recovery/lost_caller.rs"]

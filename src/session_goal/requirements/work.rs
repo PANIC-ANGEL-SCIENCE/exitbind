@@ -356,6 +356,77 @@ fn valid_hash(value: &str) -> bool {
             .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
 }
 
+impl CheckerInput {
+    pub(crate) fn delegated_goal(
+        loaded: &Loaded,
+        work: &str,
+        command: &str,
+    ) -> Result<(Self, crate::run::remote_check::GoalBinding), String> {
+        use crate::run::remote_check::{GoalBinding, Requirement};
+        use crate::session_goal::{association, native};
+        let session =
+            native::current()?.ok_or("Delegation requires the original Goal owner session")?;
+        if session.adopted() || contract_scope(loaded, work)? != ContractScope::Session {
+            return Err("Delegation requires the original named Goal owner session".into());
+        }
+        association::verify_owner_session(loaded, work, session.clone())?;
+        let record = crate::session_goal::read(&session.root)?
+            .ok_or("Delegation requires an open named Goal")?;
+        let (contract, start) = parse_contract(loaded, work)?;
+        let goal = Goal::read(&record)?;
+        if record["closure"]["closed"] != false
+            || record["goalId"] != contract.goal_id
+            || effective_identity(loaded, &record, &goal)? != identity(loaded)?
+            || !goal.source.coverage_confirmed
+            || checker_input(loaded, &contract.checker_input.path, command)?
+                != contract.checker_input
+        {
+            return Err("The frozen Work and checker do not match the open named Goal".into());
+        }
+        let mut requirements = Vec::with_capacity(contract.requirements.len());
+        for item in contract.requirements {
+            let current = goal
+                .requirements
+                .iter()
+                .find(|entry| entry.id == item.id)
+                .ok_or("A frozen delegated requirement is missing")?
+                .reference();
+            if item != BoundRequirement::from(&current)
+                || !goal.mappings.iter().any(|mapping| {
+                    mapping.active
+                        && mapping.work == work
+                        && mapping.requirement == current
+                        && start["eventSha256"] == mapping.start_event_sha256
+                })
+            {
+                return Err(
+                    "A frozen delegated requirement is no longer current on this Work".into(),
+                );
+            }
+            requirements.push(Requirement {
+                id: item.id,
+                revision: item.revision,
+                text_sha256: item.text_sha256,
+                source_sha256: item.source_sha256,
+            });
+        }
+        Ok((
+            contract.checker_input,
+            GoalBinding {
+                goal_id: contract.goal_id,
+                revision: record["revision"]
+                    .as_u64()
+                    .ok_or("Goal revision is unavailable")?,
+                event_sha256: record["eventSha256"]
+                    .as_str()
+                    .ok_or("Goal identity is unavailable")?
+                    .to_owned(),
+                requirements,
+            },
+        ))
+    }
+}
+
 pub(super) fn parse_contract(loaded: &Loaded, work_id: &str) -> Result<(Contract, Value), String> {
     let ledger = crate::work::resolve(loaded, work_id)?;
     let (_, events, _) = crate::run::ledger::load(loaded, &ledger)?;
@@ -656,6 +727,12 @@ pub(crate) fn current_checker_evidence(
     if let Some(check) = check {
         view["check"] = json!({"event":check["eventSha256"],"checker":check["checkCommandSha256"],"command":check["checkCommand"],
             "acquisition":check["acquisition"],"producer":check["producer"],"inputs":check["inputsSha256"],"result":check["result"]});
+        if let Some(remote) = crate::run::remote_check::verify_inspection(check)
+            .ok()
+            .flatten()
+        {
+            view["check"]["remoteObservation"] = remote;
+        }
     }
     let accepted = state["status"] == "accepted"
         && events.last().is_some_and(|event| {

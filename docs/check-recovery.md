@@ -331,3 +331,104 @@ original Work without replaying the launch. Process supervision uses the
 original host's existing deadline and continuation controls. Ending the waiting
 client leaves the recorder running. A host shutdown or recorder death can leave
 termination or storage proof unavailable.
+
+## Delegate one full check on an original Goal
+
+Two registered Linux installations can exchange a signed admission and receipt
+using an already authorized transfer path. Start with an open native named
+Goal and its current Work on the original installation. The observing
+installation uses a separate local-mode configuration, StateRoot and source
+checkout. Both existing site registries need authorized entries for both
+computers under the same project ID, caller and checker command digest. Add
+this optional object to each participating site entry.
+
+```json
+{
+  "delegation": {
+    "publicKey": "ssh-ed25519 BASE64_PUBLIC_KEY_WITHOUT_COMMENT",
+    "executableSha256": "EXACT_EXECUTABLE_SHA256",
+    "configSha256": "EXACT_CONFIGURATION_SHA256"
+  }
+}
+```
+
+Pin the public key and exact installed executable and configuration on each
+computer. Use distinct authenticated operator keys for origin and recorder.
+OpenSSH verification requires `/usr/bin/ssh-keygen` with support for
+`-Y verify`. Keep private keys with the trusted operators or in separate
+signing hardware. The recorder does not read or use a private key. Only sign
+the exact output from the trusted Exitbind process. Do not sign checker output
+or a receipt obtained from untrusted storage. A checker with the recorder
+operator's OS permissions can affect that operator's files. The OS account,
+installation, admitted checker and input/runtime provisioning are within the
+recorder's trust boundary.
+
+On the originating Goal owner's installation, admit one full check. Plan
+enough time to move the admission before its absolute deadline and move the
+result before the registered storage or authorization expires.
+
+```sh
+exitbind work check-delegate WORK ORIGIN_SITE OBSERVER_SITE \
+  --timeout-ms CHECK_MS --config ORIGIN_CONFIG --json > admission.json
+jq -j .payload admission.json > admission.txt
+ssh-keygen -Y sign -n exitbind-check-admission-v1 -f ORIGIN_PRIVATE_KEY admission.txt
+jq --rawfile signature admission.txt.sig '{payload, signature: $signature}' \
+  admission.json > signed-admission.json
+```
+
+Transfer the signed admission to the recorder. Provision its checkout
+independently, with the same covered files and checker bytes. The current
+tested-input fingerprint covers included relative paths and their file bytes
+or symlink target text. Executable modes, ignored or external files,
+environment, services and time are outside that fingerprint. Provision
+those dependencies under the existing check authority. Delegation grants
+no access and performs no network transfer.
+
+Run the observer in a process whose lifetime is independent of the waiting
+client. A duplicate request retrieves the same retained outcome or reports
+an admission with an unresolved result. It cannot restart the checker.
+Keep the current attempt if the observer itself is lost.
+
+```sh
+exitbind work check-execute --config RECORDER_CONFIG --json \
+  < signed-admission.json > receipt.json
+jq -e 'has("payload")' receipt.json > /dev/null
+jq -j .payload receipt.json > receipt.txt
+ssh-keygen -Y sign -n exitbind-check-receipt-v1 -f RECORDER_PRIVATE_KEY receipt.txt
+jq --rawfile signature receipt.txt.sig '. + {signature: $signature}' \
+  receipt.json > signed-receipt.json
+```
+
+Transfer the signed receipt to the original computer. It carries the
+terminal evidence and both captured streams for a completed process. An
+observation failure or timeout carries its known termination status, with
+any partial native capture retained on the recorder. Import verifies the exact
+admission, current authority, inputs and captured bytes before commit.
+
+```sh
+exitbind work check-import WORK --config ORIGIN_CONFIG --json < signed-receipt.json
+exitbind work check-status WORK --config ORIGIN_CONFIG --json
+```
+
+The owner still needs independent review, Lead acceptance and explicit Goal
+closure on the original Work. The owner can inspect the retained receipt and
+captures with the recorder offline. A conflicting receipt cannot replace the
+first result. A checker failure retains its exit or signal. A timeout, loss
+of proof or unresolved execution grants no pass or new launch.
+
+To withdraw an active recording, revoke a participating entry in the
+recorder's registry using the normal atomic registry update. The recorder
+checks current local authority before launch and during controlled capture.
+The same local supervisor handles termination. Keep an unobserved or
+unconfirmed end unresolved. Also revoke the entry in the origin registry
+to withhold further import. An offline recorder cannot see edits to the
+origin registry. Send revocations through the authorized administration
+path and keep the absolute deadline. A prior verified receipt retains its
+historical provenance, while the Work still checks current inputs and proof.
+A repeated import does not apply a new result.
+
+Existing local and reported checks use their existing routes. This initial
+delegation supports the full checker slot on an ordinary named native Work
+with the marked observation protocol. It does not accept a preservation-only
+slot, project continuation or an owned-output preparation policy. Use a
+capable reader for a Work once it has a delegation event.

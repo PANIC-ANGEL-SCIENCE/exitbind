@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.31.41
+
+Release: https://github.com/PANIC-ANGEL-SCIENCE/exitbind/releases/tag/v0.31.41 — the tag sits on this entry's release commit, and the page lists its assets once they are published.
+
+- Delegate one full integration check on a named Goal to a separately registered Linux recorder. Verify the signed observation and retain its captures on the original Work for independent review and Lead acceptance.
+- Keep an unresolved remote launch on its original attempt. Identical receipt delivery is idempotent, and a local report cannot satisfy the delegated slot.
+
 ## 0.31.40
 
 Release: https://github.com/PANIC-ANGEL-SCIENCE/exitbind/releases/tag/v0.31.40 — the tag sits on this entry's release commit, and the page lists its assets once they are published.

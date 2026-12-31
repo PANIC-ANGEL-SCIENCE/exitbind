@@ -106,6 +106,8 @@ pub(super) fn reject_unknown(
             | "check_observation_failed"
             | "check_observation_recovered"
             | "check_observation_caller_lost"
+            | crate::run::remote_check::ADMITTED
+            | crate::run::remote_check::FAILED
     ) {
         return reject_unknown_fields(
             object,
@@ -238,6 +240,7 @@ pub(super) fn reject_unknown(
                     "durationMs",
                     "observationEventSha256",
                     "reviewReceipt",
+                    crate::run::remote_check::FIELD,
                     "stdout",
                     "stderr",
                     "previousEventSha256",
