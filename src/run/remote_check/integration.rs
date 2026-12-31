@@ -18,7 +18,7 @@ pub(crate) fn admit(
     origin: &str,
     observer: &str,
     timeout: u64,
-    sites: impl Fn(&str, &str, &str, u64, Option<u64>) -> Result<(Endpoint, u64), String>,
+    authorize: impl Fn(&str, &str, u64) -> Result<Authorization, String>,
 ) -> Result<Value, String> {
     if !cfg!(target_os = "linux") {
         return Err("Delegated check admission requires Linux".into());
@@ -59,10 +59,12 @@ pub(crate) fn admit(
             .lead()
             .ok_or("A configured Lead is required for delegation")?;
         let at = now()?;
-        let (origin, origin_expiry) =
-            sites(origin, caller, &policy.command_sha256, at, Some(timeout))?;
-        let (observer, observer_expiry) =
-            sites(observer, caller, &policy.command_sha256, at, Some(timeout))?;
+        let Authorization {
+            origin,
+            observer,
+            expires_unix_ms,
+            requirements_sha256,
+        } = authorize(caller, &policy.command_sha256, at)?;
         if !origin.matches_local(loaded) {
             return Err("Delegation origin does not match this registered installation".into());
         }
@@ -87,12 +89,13 @@ pub(crate) fn admit(
             command: policy.command,
             command_sha256: policy.command_sha256,
             policy_sha256: hash::value(&state["checkPolicy"]),
+            requirements_sha256,
             admitted_unix_ms: at,
             timeout_ms: timeout,
             deadline_unix_ms: at
                 .checked_add(timeout)
                 .ok_or("Delegated deadline is out of range")?,
-            expires_unix_ms: origin_expiry.min(observer_expiry),
+            expires_unix_ms,
         };
         if !request.validate() {
             return Err("The registered sites or Work cannot bind this delegation".into());
@@ -290,8 +293,14 @@ pub(crate) fn status(
                     }));
         let snapshot = run::RunSnapshot::from_events(loaded, events, source)?;
         let path = ledger::ledger_path(&loaded.state_root, ledger_name, false)?;
+        let inputs_current = match snapshot.inputs() {
+            run::InputContext::Current(fingerprint) => fingerprint == &request.inputs,
+            run::InputContext::Historical => run::inputs::fingerprint(loaded)
+                .is_ok_and(|fingerprint| fingerprint == request.inputs),
+            _ => false,
+        };
         let current = !ledger::claim_path(&path).exists()
-            && snapshot.state()["inputsSha256"] == request.inputs
+            && inputs_current
             && (event["action"] != "check"
                 || crate::run_exit::assess(snapshot.state())?
                     .targets
@@ -327,7 +336,8 @@ pub(crate) fn verify_inspection(event: &Value) -> Result<Option<Value>, String> 
     verify_proof(&request, &request_text, &receipt, proof)?;
     Ok(Some(json!({"kind":"remote_receipt", "status":"verified",
         "site":request.observer.site,"hostSha256":receipt.host_sha256,
-        "producer":receipt.producer,"requestSha256":receipt.request_sha256})))
+        "producer":receipt.producer,"requestSha256":receipt.request_sha256,
+        "receiptSha256":hash::value(proof)})))
 }
 
 pub(crate) fn validate_event(event: &Value) -> Result<(), String> {

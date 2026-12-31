@@ -3,7 +3,7 @@
 //! Work facade for one delegated full-check attempt.
 
 use super::{sites::Inventory, Loaded};
-use crate::run::remote_check::{self, Request};
+use crate::run::remote_check::{self, Authorization, Request};
 use serde_json::Value;
 
 pub(crate) fn admit(
@@ -19,8 +19,18 @@ pub(crate) fn admit(
         origin,
         observer,
         timeout,
-        |site, caller, command, at, launch| {
-            Inventory::read(loaded)?.delegation(loaded, site, caller, command, at, launch)
+        |caller, command, at| {
+            let inventory = Inventory::read(loaded)?;
+            let (origin, origin_expiry) =
+                inventory.delegation(loaded, origin, caller, command, at, Some(timeout))?;
+            let (observer, observer_expiry) =
+                inventory.delegation(loaded, observer, caller, command, at, Some(timeout))?;
+            Ok(Authorization {
+                origin,
+                observer,
+                expires_unix_ms: origin_expiry.min(observer_expiry),
+                requirements_sha256: inventory.requirements_sha256(command),
+            })
         },
     )
 }
@@ -63,6 +73,16 @@ fn authorize(
         ));
     }
     let inventory = Inventory::read(&current)?;
+    let requirements = inventory.requirements_sha256(&request.command_sha256);
+    if requirements != request.requirements_sha256 {
+        return Err(refusal(
+            loaded,
+            None,
+            Refusal::Requirements,
+            Some(&request.requirements_sha256),
+            Some(&requirements),
+        ));
+    }
     for endpoint in [&request.origin, &request.observer] {
         let (site, expires) = inventory.delegation(
             &current,
@@ -92,6 +112,7 @@ pub(crate) enum Refusal {
     WorkBinding,
     Configuration,
     Registry,
+    Requirements,
     Capture,
 }
 
@@ -123,6 +144,10 @@ pub(crate) fn refusal(
         Refusal::Registry => (
             "delegation_registry_mismatch",
             "The current registry does not authorize this exact delegation.",
+        ),
+        Refusal::Requirements => (
+            "delegation_requirements_mismatch",
+            "The current check requirements do not match this delegation.",
         ),
         Refusal::Capture => (
             "delegation_capture_mismatch",

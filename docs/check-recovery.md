@@ -352,6 +352,15 @@ this optional object to each participating site entry.
 }
 ```
 
+The signed admission binds the normalized per-check requirements from the
+origin registry's `checks` entry for the selected command. This covers
+`runtime`, `expectedMs`, `memoryMiB`, `diskMiB` and `resultRetentionMs`,
+including the existing defaults. Configure the same requirements in the
+recorder registry. The recorder checks the binding before reserving a
+launch and during recording. The origin rechecks it before committing the
+first result. Formatting and other check entries do not affect this binding.
+Use an admission with this binding from a compatible producer.
+
 Pin the public key and exact installed executable and configuration on each
 computer. Use distinct authenticated operator keys for origin and recorder.
 OpenSSH verification requires `/usr/bin/ssh-keygen` with support for
@@ -411,10 +420,16 @@ exitbind work check-status WORK --config ORIGIN_CONFIG --json
 ```
 
 The owner still needs independent review, Lead acceptance and explicit Goal
-closure on the original Work. The owner can inspect the retained receipt and
-captures with the recorder offline. A conflicting receipt cannot replace the
-first result. A checker failure retains its exit or signal. A timeout, loss
-of proof or unresolved execution grants no pass or new launch.
+closure on the original Work. The ordinary Reviewer detail identifies the
+verified delegated receipt, its admission, the recorder's executable
+digest and the producer that wrote the check event. The owner can inspect
+the retained receipt and captures with the recorder offline.
+`work check-status` reports stale evidence when the current tested inputs
+differ, even after acceptance or Goal closure. It retains the historic
+verdict and withholds a current receipt until the exact inputs return.
+A conflicting receipt cannot replace the first result. A checker failure
+retains its exit or signal. A timeout, loss of proof or unresolved execution
+grants no pass or new launch.
 
 To withdraw an active recording, revoke a participating entry in the
 recorder's registry using the normal atomic registry update. The recorder

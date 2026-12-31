@@ -82,6 +82,13 @@ pub(crate) struct GoalBinding {
     pub(crate) requirements: Vec<Requirement>,
 }
 
+pub(crate) struct Authorization {
+    pub(crate) origin: Endpoint,
+    pub(crate) observer: Endpoint,
+    pub(crate) expires_unix_ms: u64,
+    pub(crate) requirements_sha256: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct Request {
@@ -102,6 +109,7 @@ pub(crate) struct Request {
     pub(super) command: String,
     pub(crate) command_sha256: String,
     pub(super) policy_sha256: String,
+    pub(crate) requirements_sha256: String,
     pub(super) admitted_unix_ms: u64,
     pub(super) timeout_ms: u64,
     pub(super) deadline_unix_ms: u64,
@@ -127,6 +135,7 @@ impl Request {
                 &self.inputs,
                 &self.checker.sha256,
                 &self.policy_sha256,
+                &self.requirements_sha256,
             ]
             .into_iter()
             .all(|s| digest(s))

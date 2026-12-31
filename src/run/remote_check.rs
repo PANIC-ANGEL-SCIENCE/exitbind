@@ -12,7 +12,7 @@ pub(crate) use integration::{
     admit, apply, blocks_local, complete, import, status, validate_event, verify_inspection,
     ADMITTED, FAILED, FIELD,
 };
-pub(crate) use protocol::{key, Endpoint, GoalBinding, Request, Requirement};
+pub(crate) use protocol::{key, Authorization, Endpoint, GoalBinding, Request, Requirement};
 
 use crate::config::Loaded;
 use serde::de::DeserializeOwned;

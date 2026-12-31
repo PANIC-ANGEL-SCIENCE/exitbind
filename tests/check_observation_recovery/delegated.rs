@@ -2,6 +2,7 @@ use super::*;
 
 const COMMAND: &str = "exec sh checker.sh";
 const GOAL: &str = "Use verified integration evidence on the original Work.";
+const CSV: &str = "name,count\na,1\n";
 
 fn digest(data: &[u8]) -> String {
     use sha2::{Digest, Sha256};
@@ -13,6 +14,14 @@ fn now() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis() as u64
+}
+
+fn check_requirements() -> Value {
+    json!({"runtime":"standard","expectedMs":100,"memoryMiB":16,"diskMiB":32,"resultRetentionMs":1000})
+}
+
+fn requirements_digest() -> String {
+    digest(&serde_json::to_vec(&check_requirements()).unwrap())
 }
 
 fn make_key(path: &std::path::Path) -> String {
@@ -148,6 +157,8 @@ fn signed_receipt(payload: &str, key: &std::path::Path) -> Value {
 fn signed_remote_receipt_is_one_effect_and_remains_subject_to_review() {
     let mut f = Fixture::new("printf launch > .exitbind/must-not-run");
     f.native_session = Some("delegate-fixture-native-owner".into());
+    let csv = f.root.join("events.csv");
+    fs::write(&csv, CSV).unwrap();
     let work = named(&f);
     let keys = support::temp_in(None, "remote-fixture-keys");
     let origin_key = keys.join("origin");
@@ -164,14 +175,17 @@ fn signed_remote_receipt_is_one_effect_and_remains_subject_to_review() {
         &config,
         &origin_public,
     );
+    let observer_binary = "e".repeat(64);
     let observer = site(
         "observer",
         &"1".repeat(64),
-        &binary,
+        &observer_binary,
         &config,
         &observer_public,
     );
-    let mut registry = json!({"version":1,"sites":[origin,observer]});
+    let command = digest(COMMAND.as_bytes());
+    let mut registry =
+        json!({"version":1,"sites":[origin,observer],"checks":{(&command):check_requirements()}});
     super::sites::registry(&f, &registry);
     let delegate = [
         "work",
@@ -192,6 +206,8 @@ fn signed_remote_receipt_is_one_effect_and_remains_subject_to_review() {
         .success());
     assert_eq!(fs::read(f.ledger(&work)).unwrap(), pending);
     let payload = first["payload"].as_str().unwrap();
+    let admission: Value = serde_json::from_str(payload).unwrap();
+    assert_eq!(admission["requirementsSha256"], requirements_digest());
     let transfer = signed_receipt(payload, &observer_key);
     let bytes = serde_json::to_vec(&transfer).unwrap();
     let mut tampered = transfer.clone();
@@ -206,11 +222,26 @@ fn signed_remote_receipt_is_one_effect_and_remains_subject_to_review() {
     assert!(!f.call(&import, &bytes).status.success());
     assert_eq!(fs::read(f.ledger(&work)).unwrap(), pending);
     registry["sites"][1]["revoked"] = json!(false);
+    registry["checks"][&command]["diskMiB"] = json!(64);
+    super::sites::registry(&f, &registry);
+    let changed = f.call(&import, &bytes);
+    assert!(!changed.status.success());
+    assert_eq!(
+        value(&changed)["reason"]["code"],
+        "delegation_requirements_mismatch"
+    );
+    assert_eq!(fs::read(f.ledger(&work)).unwrap(), pending);
+    registry["checks"][&command] = check_requirements();
+    registry["checks"][&"3".repeat(64)] = json!({"runtime":"unrelated"});
     super::sites::registry(&f, &registry);
 
     assert_eq!(f.ok(&import, &bytes)["state"], "committed");
     let ledger = fs::read(f.ledger(&work)).unwrap();
+    registry["checks"][&command]["diskMiB"] = json!(64);
+    super::sites::registry(&f, &registry);
     assert_eq!(f.ok(&import, &bytes)["state"], "already_committed");
+    registry["checks"][&command] = check_requirements();
+    super::sites::registry(&f, &registry);
     assert_eq!(fs::read(f.ledger(&work)).unwrap(), ledger);
     let status = f.ok(&["work", "check-status", &work, "--json"], b"");
     assert_eq!(status["state"], "completed");
@@ -226,12 +257,73 @@ fn signed_remote_receipt_is_one_effect_and_remains_subject_to_review() {
         1
     );
     assert!(!events.iter().any(|event| event["outcome"] == "accepted"));
-    assert_eq!(f.next(&work)["role"], "reviewer");
-    fs::write(f.root.join("checker.sh"), "printf differing-input").unwrap();
+    let check = events
+        .iter()
+        .find(|event| event["action"] == "check")
+        .unwrap();
+    let review = f.ok(&["work", "detail", &work, "--json"], b"");
+    assert_eq!(review["recipient"]["role"], "reviewer");
+    let item = review["sections"]["evidence"]["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["eventSha256"] == check["eventSha256"])
+        .unwrap();
+    let remote = &item["remoteObservation"];
+    assert_eq!(remote["origin"], "delegated");
+    assert_eq!(remote["verified"], true);
+    assert_eq!(remote["admissionSha256"], first["eventSha256"]);
+    assert_eq!(remote["recorderExecutableSha256"], observer_binary);
+    assert_eq!(remote["writerProducer"], check["producer"]);
     assert_eq!(
-        f.ok(&["work", "check-status", &work, "--json"], b"")["state"],
-        "stale"
+        remote["receiptSha256"],
+        digest(&serde_json::to_vec(&check["remoteReceipt"]).unwrap())
     );
+
+    let reviewer = f.next(&work);
+    assert_eq!(reviewer["role"], "reviewer");
+    let lead = f.give(&work, &reviewer, "approved")["next"].clone();
+    f.give(&work, &lead, "accepted");
+    f.ok(
+        &[
+            "goal",
+            "close",
+            "--goal-id",
+            "delegate-fixture",
+            "--result-ref",
+            &work,
+            "--json",
+        ],
+        b"",
+    );
+    let finish = f.ok(&["goal", "status", "--json"], b"");
+    assert_eq!(finish["closure"]["closed"], true);
+    assert_eq!(finish["requirements"]["coverageCurrent"], true);
+
+    fs::write(&csv, "name,count\na,2\n").unwrap();
+    let stale = f.ok(&["work", "check-status", &work, "--json"], b"");
+    assert_eq!(stale["state"], "stale");
+    assert!(stale.get("receipt").is_none());
+    assert_eq!(stale["checkEventSha256"], check["eventSha256"]);
+    let historical = f.ok(&["goal", "status", "--json"], b"");
+    assert_eq!(historical["closure"], finish["closure"]);
+    assert_eq!(historical["requirements"]["coverageCurrent"], false);
+    fs::write(&csv, CSV).unwrap();
+    let restored = f.ok(&["work", "check-status", &work, "--json"], b"");
+    assert_eq!(restored["state"], "completed");
+    assert_eq!(restored["receipt"], status["receipt"]);
+    assert!(!f.root.join(".exitbind/must-not-run").exists());
+
+    let local = Fixture::new("printf 'local result'");
+    let work = local.begin();
+    local.ok(&["work", "check", &work, "--json"], b"");
+    let review = local.ok(&["work", "detail", &work, "--json"], b"");
+    assert_eq!(review["recipient"]["role"], "reviewer");
+    let items = review["sections"]["evidence"]["items"].as_array().unwrap();
+    assert!(items.iter().any(|item| item["kind"] == "check"));
+    assert!(items
+        .iter()
+        .all(|item| item.get("remoteObservation").is_none()));
 }
 
 #[test]
@@ -334,6 +426,7 @@ fn authenticated_recorder_rejects_stale_inputs_and_launches_once_after_replay() 
         json!(site),json!(host),json!(binary),json!(config),json!(key))
     };
     let placeholder = json!("4".repeat(64));
+    let requirements = requirements_digest();
     let make_request = |inputs: &str,
                         source: &[u8],
                         work: &str,
@@ -345,13 +438,13 @@ fn authenticated_recorder_rejects_stale_inputs_and_launches_once_after_replay() 
             "\"work\":{},\"runId\":{d},\"attempt\":{attempt},\"head\":{d},\"target\":{d},\"subject\":{d},\"inputs\":{},",
             "\"goal\":{{\"goalId\":\"synthetic-goal\",\"revision\":1,\"eventSha256\":{d},\"requirements\":[",
             "{{\"id\":\"integration\",\"revision\":1,\"textSha256\":{d},\"sourceSha256\":{d}}}]}},",
-            "\"checker\":{{\"path\":\"checker.sh\",\"sha256\":{}}},\"command\":{},\"commandSha256\":{},\"policySha256\":{d},",
+            "\"checker\":{{\"path\":\"checker.sh\",\"sha256\":{}}},\"command\":{},\"commandSha256\":{},\"policySha256\":{d},\"requirementsSha256\":{},",
             "\"admittedUnixMs\":{},\"timeoutMs\":{},\"deadlineUnixMs\":{},\"expiresUnixMs\":{}}}"
         ),
         endpoint("origin",&origin_host,&origin_public),
         endpoint("observer",observer_host,&observer_public),
         json!(format!("smw_{}", work.repeat(64))),
-        json!(inputs),json!(digest(source)),json!(COMMAND),json!(digest(COMMAND.as_bytes())),
+        json!(inputs),json!(digest(source)),json!(COMMAND),json!(digest(COMMAND.as_bytes())),json!(requirements),
         time.0,time.1,time.0+time.1,time.2,
         d=placeholder,attempt=attempt,
     )
@@ -366,6 +459,22 @@ fn authenticated_recorder_rejects_stale_inputs_and_launches_once_after_replay() 
     let request = make_request(&matching, script, "5", 1, time);
     let stale = make_request(&"f".repeat(64), script, "5", 1, time);
     let expired = make_request(&matching, script, "5", 1, (at - 1000, 1, at - 1));
+    let missing = send(&request, &origin_key);
+    assert!(!missing.status.success());
+    assert_eq!(
+        value(&missing)["reason"]["code"],
+        "delegation_requirements_mismatch"
+    );
+    assert!(!registry_dir.join("delegation").exists());
+    assert!(!temporary.join("count").exists());
+    sites["checks"] = json!({(digest(COMMAND.as_bytes())):check_requirements()});
+    fs::write(&registry_path, serde_json::to_vec(&sites).unwrap()).unwrap();
+    let without_requirements = request.replacen(
+        &format!(",\"requirementsSha256\":{}", json!(requirements)),
+        "",
+        1,
+    );
+    assert!(!send(&without_requirements, &origin_key).status.success());
     assert!(!send(&request, &observer_key).status.success());
     assert!(!send(&stale, &origin_key).status.success());
     assert!(!send(&expired, &origin_key).status.success());

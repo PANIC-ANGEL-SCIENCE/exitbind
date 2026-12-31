@@ -32,6 +32,30 @@ struct Needs {
     result_retention_ms: Option<u64>,
 }
 
+impl Needs {
+    fn memory_mib(&self) -> u64 {
+        self.memory_mib.unwrap_or(1)
+    }
+
+    fn disk_mib(&self) -> u64 {
+        self.disk_mib.unwrap_or(16)
+    }
+
+    fn result_retention_ms(&self) -> u64 {
+        self.result_retention_ms.unwrap_or(0)
+    }
+
+    fn fingerprint(&self) -> String {
+        hash::value(&json!({
+            "runtime": self.runtime,
+            "expectedMs": self.expected_ms,
+            "memoryMiB": self.memory_mib(),
+            "diskMiB": self.disk_mib(),
+            "resultRetentionMs": self.result_retention_ms()
+        }))
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Site {
@@ -253,6 +277,15 @@ impl Inventory {
             })
         }).collect())
     }
+
+    pub(super) fn requirements_sha256(&self, command: &str) -> String {
+        let defaults = Needs::default();
+        self.registry
+            .checks
+            .get(command)
+            .unwrap_or(&defaults)
+            .fingerprint()
+    }
 }
 
 struct Evaluation<'a> {
@@ -266,7 +299,7 @@ struct Evaluation<'a> {
 impl Evaluation<'_> {
     fn status(&self, site: &Site, local: bool) -> &'static str {
         let end = self.now.saturating_add(self.timeout);
-        let retained_until = end.saturating_add(self.needs.result_retention_ms.unwrap_or(0));
+        let retained_until = end.saturating_add(self.needs.result_retention_ms());
         if site.revoked {
             return "revoked";
         }
@@ -305,8 +338,8 @@ impl Evaluation<'_> {
         if status.process_until_unix_ms < end || status.storage_until_unix_ms < retained_until {
             return "insufficient_lifetime";
         }
-        let memory = self.needs.memory_mib.unwrap_or(1);
-        let disk = self.needs.disk_mib.unwrap_or(16);
+        let memory = self.needs.memory_mib();
+        let disk = self.needs.disk_mib();
         if status.memory_mib < memory || status.disk_mib < disk {
             return "insufficient_capacity";
         }

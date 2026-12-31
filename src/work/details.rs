@@ -405,6 +405,17 @@ fn evidence(
         let mut detail = json!({"reference": reference["id"],
             "kind": item["kind"], "eventSha256": event["eventSha256"],
             "historical": historical || (event["attempt"].is_number() && event["attempt"] != view["attempt"])});
+        if let Some(receipt) = crate::run::remote_check::verify_inspection(event)? {
+            detail["remoteObservation"] = json!({
+                "origin": "delegated",
+                "verified": true,
+                "admissionSha256": event["observationEventSha256"],
+                "receiptSha256": receipt["receiptSha256"],
+                "site": receipt["site"],
+                "recorderExecutableSha256": receipt["producer"]["executableSha256"],
+                "writerProducer": event["producer"],
+            });
+        }
         if event["artifact"].is_object() {
             detail["artifact"] =
                 verified(loaded, &event["artifact"], "assignment evidence", readable)?;
