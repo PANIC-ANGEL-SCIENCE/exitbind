@@ -129,18 +129,22 @@ pub(crate) fn refusal(
             "The retained bytes cannot verify this recorder outcome.",
         ),
     };
-    let route = match work {
-        Some(work) => Route::new(["work", "check-status", work, "--json"]),
-        None => Route::new(["work", "check-sites", "--json"]),
-    }
-    .config(&loaded.path)
-    .within(4096);
+    let mut next = match work {
+        Some(work) => Route::new(["work", "check-status", work, "--json"])
+            .config(&loaded.path)
+            .within(4096)
+            .command_json(),
+        None => Route::new(["work", "check-sites", "--json"])
+            .config(&loaded.path)
+            .within(4096)
+            .command_json(),
+    };
+    next["readOnly"] = serde_json::json!(true);
     super::super::diagnostic_error(
         error,
         code,
         "no-check-credit",
         serde_json::json!({"work":work,"boundSha256":bound,"currentSha256":observed}),
-        serde_json::json!({"command":route.argv_value(),"sameConfigRequired":route.needs_config(),
-            "sameExecutableRequired":route.needs_executable(),"readOnly":true}),
+        next,
     )
 }

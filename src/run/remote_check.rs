@@ -1,5 +1,5 @@
 // Coordinates one delegated full-check observation on its original Work.
-// Refuses incompatible or unverified remote evidence; see src/run/remote_check/protocol.rs.
+// Refuses incompatible or unverified remote evidence; see `src/run/remote_check/protocol.rs`.
 //! The origin alone mutates Work. The recorder retains a separate one-shot claim.
 
 mod execution;

@@ -16,7 +16,7 @@ fn now() -> u64 {
 }
 
 fn make_key(path: &std::path::Path) -> String {
-    let output = Command::new("/usr/bin/ssh-keygen")
+    let output = support::git_topology::command("/usr/bin/ssh-keygen")
         .args(["-q", "-t", "ed25519", "-N", "", "-f"])
         .arg(path)
         .output()
@@ -31,7 +31,7 @@ fn make_key(path: &std::path::Path) -> String {
 }
 
 fn sign_in(path: &std::path::Path, payload: &str, namespace: &str) -> String {
-    let mut process = Command::new("/usr/bin/ssh-keygen")
+    let mut process = support::git_topology::command("/usr/bin/ssh-keygen")
         .args(["-Y", "sign", "-n", namespace, "-f"])
         .arg(path)
         .stdin(Stdio::piped())
