@@ -1,5 +1,5 @@
 // Binds delegated check commands to the registered project scope.
-// Requires the existing site inventory; see src/work/check_recording/sites.rs.
+// Requires the existing site inventory; see `src/work/check_recording/sites.rs`.
 //! Work facade for one delegated full-check attempt.
 
 use super::{sites::Inventory, Loaded};

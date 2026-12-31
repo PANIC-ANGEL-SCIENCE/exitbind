@@ -1,5 +1,5 @@
 // Owns the receiver's one-shot checker execution and capture.
-// Requires verified authority and independent matching inputs; see src/run/remote_check.rs.
+// Requires verified authority and independent matching inputs; see `src/run/remote_check.rs`.
 //! Recorder execution never opens the original Work or Goal.
 
 use super::{protocol::Request, Loaded};

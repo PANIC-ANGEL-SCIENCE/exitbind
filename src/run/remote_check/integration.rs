@@ -1,5 +1,5 @@
 // Admits and commits delegated evidence on the original Work ledger.
-// A remote observer cannot mutate this ledger; see src/run/remote_check.rs.
+// A remote observer cannot mutate this ledger; see `src/run/remote_check.rs`.
 //! One origin-side admission and at most one verified terminal result.
 
 use super::{protocol::*, *};

@@ -1,5 +1,5 @@
 // Verifies an OpenSSH signature under one pinned operator key.
-// Refuses other namespaces and keys; see src/run/remote_check/protocol.rs.
+// Refuses other namespaces and keys; see `src/run/remote_check/protocol.rs`.
 //! Read-only OpenSSH verification. This module has no signing surface.
 
 pub(super) const ADMISSION: &str = "exitbind-check-admission-v1";

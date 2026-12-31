@@ -1,5 +1,5 @@
 // Defines the bounded, signed delegation exchange.
-// Refuses unsupported versions and incomplete receipts; see src/run/remote_check.rs.
+// Refuses unsupported versions and incomplete receipts; see `src/run/remote_check.rs`.
 //! Typed request and receipt payloads. Private signing keys are never inputs.
 
 use crate::{config::Loaded, evidence::hash, run::observer_context};
