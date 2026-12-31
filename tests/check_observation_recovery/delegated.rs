@@ -240,6 +240,7 @@ fn authenticated_recorder_rejects_stale_inputs_and_launches_once_after_replay() 
     let product = temporary.join("product");
     let control = temporary.join("control");
     let store = temporary.join("state");
+    let bindings = temporary.join("bindings");
     for path in [&product, &control, &store] {
         fs::create_dir(path).unwrap();
     }
@@ -248,6 +249,7 @@ fn authenticated_recorder_rejects_stale_inputs_and_launches_once_after_replay() 
     fs::write(product.join("checker.sh"), script).unwrap();
     let binary_path = env!("CARGO_BIN_EXE_exitbind");
     let setup = support::git_topology::command(binary_path)
+        .env("EXITBIND_BINDINGS_DIR", &bindings)
         .args([
             "init",
             "--mode",
@@ -268,6 +270,7 @@ fn authenticated_recorder_rejects_stale_inputs_and_launches_once_after_replay() 
     let cfg = control.join("exitbind.json");
     let call = |argv: &[&str], stdin: &[u8]| {
         let mut child = support::git_topology::command(binary_path)
+            .env("EXITBIND_BINDINGS_DIR", &bindings)
             .current_dir(&product)
             .args(argv)
             .arg("--config")
