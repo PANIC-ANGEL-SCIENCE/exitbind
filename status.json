@@ -1,7 +1,7 @@
 {
   "main_sha": "51cc001ffced94906be24bfd0a83a969c23fdd3e",
   "ci": {
-    "label": "running",
+    "label": "pending",
     "run_id": 53113187161,
     "sha": "51cc001ffced94906be24bfd0a83a969c23fdd3e"
   },
@@ -14,5 +14,5 @@
     "label": "MIT",
     "spdx": "MIT"
   },
-  "checked_at": "2027-01-01T08:28:50.407443+00:00"
+  "checked_at": "2027-01-01T08:29:03.124093+00:00"
 }
